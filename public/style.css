@@ -36,3 +36,5 @@ progress { width: 100%; height: 1rem; }
 ol.matches > li { margin-bottom: 1rem; }
 .chat p { margin: 0.5rem 0; }
 .small { margin-top: 3rem; }
+footer.reset { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #000; }
+footer.reset button { width: 100%; }

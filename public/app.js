@@ -106,7 +106,27 @@ function screenKey() {
   return S.idea + ':' + S[S.idea].step;
 }
 
+// Reset is available on every screen. It asks first, on its own screen,
+// and offers to download the current tester's answers before deleting them.
+let confirmingReset = false;
+const RESET_BUTTON = '<footer class="reset"><button type="button" data-act="reset">Reset for a new tester</button></footer>';
+
+function resetHTML() {
+  const has = S.records.length > 0;
+  return `
+<h1>Reset for a new tester?</h1>
+<p>This deletes this tester\u2019s answers from this device and starts the test again from the beginning.</p>
+${has ? '<p>If you need their answers, download them first.</p><button class="secondary" type="button" data-act="download">Download answers (CSV)</button>' : '<p>Nothing has been answered yet.</p>'}
+<button class="main" type="button" data-act="resetNow">Reset now</button>
+<button class="secondary" type="button" data-act="resetCancel">Cancel</button>`;
+}
+
 function render(scroll = true) {
+  if (confirmingReset) {
+    app.innerHTML = resetHTML();
+    window.scrollTo(0, 0);
+    return;
+  }
   const key = screenKey();
   if (!S.timer || S.timer.key !== key) {
     tick();
@@ -115,7 +135,7 @@ function render(scroll = true) {
   persist();
   const [idea, step] = key.split(':');
   const body = SCREENS[idea === 'shared' ? step : idea + '_' + step]();
-  app.innerHTML = (S.consent ? toggleHTML() : '') + body;
+  app.innerHTML = (S.consent ? toggleHTML() : '') + body + RESET_BUTTON;
   bindSwipe();
   if (scroll) {
     window.scrollTo(0, 0);
@@ -447,8 +467,7 @@ ${radios('which', 'Which helped you more to see how someone lives?', [['ryan', I
   return `
 <h1>All done. Thank you!</h1>
 <p>Please hand the device back to the person running the test.</p>
-<button class="main" type="button" data-act="download">Download answers (CSV)</button>
-<button class="secondary small" type="button" data-act="reset">Start again as a new tester</button>`;
+<button class="main" type="button" data-act="download">Download answers (CSV)</button>`;
 }
 SCREENS.ryan_done = () => doneHTML('ryan');
 SCREENS.oz_done = () => doneHTML('oz');
@@ -659,10 +678,16 @@ ACT.ozChatDone = () => {
   go('oz', 'meet');
 };
 ACT.download = () => downloadCSV();
-ACT.reset = () => {
-  if (!confirm('Start again as a new tester? This clears the answers on this device. Download them first.')) return;
+ACT.reset = () => { tick(); confirmingReset = true; render(); };
+ACT.resetCancel = () => {
+  confirmingReset = false;
+  if (S.timer) S.timer.start = Date.now(); // time on the reset screen is not counted
+  render();
+};
+ACT.resetNow = () => {
+  S = null; // stops the pagehide handler from saving the old state back
   try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
-  location.reload();
+  location.reload(); // same link, so the same invite code and idea order; new session id
 };
 
 app.addEventListener('submit', (e) => {

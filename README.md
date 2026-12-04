@@ -34,7 +34,7 @@ Which idea opens first:
 
 Answers stay on the tester's device. At the end, the "All done" screen has **Download answers (CSV)**. After the first idea there is also **Download answers so far**. In a moderated session, the moderator taps it and keeps the file. On iPhone, Safari asks where to save it (Files) or offers to share it.
 
-"Start again as a new tester" clears the device for the next person, so download first.
+Every screen has **Reset for a new tester** at the bottom. It asks first, offers to download the current answers, then deletes them from the device and restarts on the same link (same code and first idea, new session id). Cancel goes back to where the tester was.
 
 The CSV is long format: one row per answer, with columns
 `saved_at, session_id, invite_code, first_idea, idea, step, field, value`.
