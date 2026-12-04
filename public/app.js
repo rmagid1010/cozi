@@ -1,7 +1,10 @@
 // Cozi test: two prototypes on one site. Plain JS, no framework.
 // State lives in localStorage so a reload or idea switch never loses progress.
+// No server and no database: answers stay on this device until downloaded as CSV.
 import * as M from './match.js';
 import { SCENES, sceneSVG, sceneCaption } from './scenes.js';
+import { PROFILES } from './profiles.js';
+import { toCSV, firstIdeaFor } from './csv.js';
 
 const KEY = 'cozi-test-v1';
 const app = document.getElementById('app');
@@ -24,7 +27,6 @@ const TOPIC_CHAT = {
 };
 
 let S = null; // state
-let PROFILES = [];
 
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -50,7 +52,7 @@ function freshState(code, first) {
     ryan: { step: 'habits' },
     oz: { step: 'swipe' },
     final: null,
-    pending: []
+    records: []
   };
 }
 
@@ -68,37 +70,33 @@ function stepMs(key) {
 }
 document.addEventListener('visibilitychange', () => {
   if (!S || !S.timer) return;
-  if (document.hidden) { tick(); S.timer.start = null; persist(); flush(); }
+  if (document.hidden) { tick(); S.timer.start = null; persist(); }
   else S.timer.start = Date.now();
 });
 window.addEventListener('pagehide', () => { if (S) { tick(); persist(); } });
 
-// ---------- saving: one batch per finished step, never blocks the tester ----------
+// ---------- saving: answers are kept on this device, one batch per finished step ----------
+const COLS = ['saved_at', 'session_id', 'invite_code', 'first_idea', 'idea', 'step', 'field', 'value'];
+
 function save(idea, step, obj) {
-  const fields = Object.entries(obj)
-    .filter(([, v]) => v !== undefined)
-    .map(([k, v]) => [k, v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)]);
-  S.pending.push({ batch: uid(), session: S.sid, code: S.code, first: S.firstSeen, idea, step, fields });
+  const saved_at = new Date().toISOString();
+  for (const [field, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    const value = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    S.records.push({ saved_at, session_id: S.sid, invite_code: S.code, first_idea: S.firstSeen, idea, step, field, value });
+  }
   persist();
-  flush();
 }
-let flushing = false;
-async function flush() {
-  if (flushing || !S || !S.pending.length) return;
-  flushing = true;
-  try {
-    while (S.pending.length) {
-      const r = await fetch('/api/save', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(S.pending[0]),
-        keepalive: true
-      });
-      if (r.ok || r.status === 400) { S.pending.shift(); persist(); } // 400 will never succeed: drop it
-      else break;
-    }
-  } catch (e) { /* offline or server down: retry on the next save */ }
-  flushing = false;
+
+function downloadCSV() {
+  const blob = new Blob([toCSV(COLS, S.records)], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cozi-${S.code}-${S.sid.slice(0, 8)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 // ---------- screen routing ----------
@@ -435,7 +433,8 @@ function doneHTML(idea) {
     return `
 <h1>Thanks! You finished ${IDEA_NAME[idea]}.</h1>
 <p>Now please try ${IDEA_NAME[other]}. It shows the same kind of people in a different way.</p>
-<button class="main" type="button" data-act="idea" data-idea="${other}">Try ${IDEA_NAME[other]}</button>`;
+<button class="main" type="button" data-act="idea" data-idea="${other}">Try ${IDEA_NAME[other]}</button>
+<button class="secondary small" type="button" data-act="download">Download answers so far (CSV)</button>`;
   }
   if (!S.final) {
     return `
@@ -447,7 +446,8 @@ ${radios('which', 'Which helped you more to see how someone lives?', [['ryan', I
   }
   return `
 <h1>All done. Thank you!</h1>
-<p>Your answers are saved. You can close this page.</p>
+<p>Please hand the device back to the person running the test.</p>
+<button class="main" type="button" data-act="download">Download answers (CSV)</button>
 <button class="secondary small" type="button" data-act="reset">Start again as a new tester</button>`;
 }
 SCREENS.ryan_done = () => doneHTML('ryan');
@@ -658,8 +658,9 @@ ACT.ozChatDone = () => {
   save('oz', 'chat', { tip_topic: M.ozMatch(S.oz.thresholds, byId(S.oz.top)).largest.topic, time_ms: stepMs('oz:chat') });
   go('oz', 'meet');
 };
+ACT.download = () => downloadCSV();
 ACT.reset = () => {
-  if (!confirm('Start again as a new tester? This clears answers on this device (saved answers stay saved).')) return;
+  if (!confirm('Start again as a new tester? This clears the answers on this device. Download them first.')) return;
   try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
   location.reload();
 };
@@ -697,37 +698,19 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- start-up ----------
-function message(title, text) {
-  app.innerHTML = `<h1>${title}</h1><p>${text}</p>`;
-}
 
-async function init() {
+function init() {
   const q = new URLSearchParams(location.search);
-  const code = (q.get('code') || '').trim().toUpperCase();
+  const code = (q.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32) || 'NONE';
   const ideaParam = q.get('idea');
-  try {
-    const r = await fetch('profiles.json', { cache: 'no-cache' });
-    PROFILES = (await r.json()).profiles;
-  } catch (e) {
-    return message('Something went wrong', 'Please reload the page.');
-  }
   const stored = loadState();
-  if (stored && stored.v === 1 && (!code || stored.code === code)) {
+  if (stored && stored.v === 1 && Array.isArray(stored.records) && (!q.get('code') || stored.code === code)) {
     S = stored;
-  } else if (code) {
-    let first = 'ryan';
-    try {
-      const r = await fetch('/api/invite?code=' + encodeURIComponent(code));
-      if (r.status === 404) return message('This invite link is not valid', 'Please check the link you were sent.');
-      if (r.ok) first = (await r.json()).first || 'ryan';
-    } catch (e) { /* cannot check right now: let the tester continue */ }
-    if (ideaParam === 'ryan' || ideaParam === 'oz') first = ideaParam;
-    S = freshState(code, first);
   } else {
-    return message('Cozi test', 'You need an invite link to take part.');
+    const first = ideaParam === 'ryan' || ideaParam === 'oz' ? ideaParam : firstIdeaFor(code);
+    S = freshState(code, first);
   }
   render();
-  flush();
 }
 
 init();

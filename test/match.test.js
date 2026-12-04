@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import * as M from '../public/match.js';
 
-const PROFILES = JSON.parse(fs.readFileSync(new URL('../public/profiles.json', import.meta.url))).profiles;
+import { PROFILES } from '../public/profiles.js';
 
 const basics = (o = {}) => ({ age: 24, maxRent: 6000, areas: ['Any area'], moveIn: 'flexible', smokes: false, pets: false, kitchen: null, ...o });
 const habits = (o = {}) => ({ bedtime: 24, quiet: 1, guests: 1, dishes: 1, shabbat: null, ...o });
