@@ -1,0 +1,733 @@
+// Cozi test: two prototypes on one site. Plain JS, no framework.
+// State lives in localStorage so a reload or idea switch never loses progress.
+import * as M from './match.js';
+import { SCENES, sceneSVG, sceneCaption } from './scenes.js';
+
+const KEY = 'cozi-test-v1';
+const app = document.getElementById('app');
+const IDEA_NAME = { ryan: 'Ryan’s idea', oz: 'Oz’s idea' };
+const OTHER = { ryan: 'oz', oz: 'ryan' };
+
+// The scenario in Ryan's idea. Profiles store their choice as 0, 1 or 2.
+const SCENARIO = 'It’s Tuesday, 23:00. Friends are still over in the living room, and the sink is full of dirty dishes.';
+const CHOICES = [
+  'Wrap up the evening, and wash the dishes before bed.',
+  'Let the evening go on, and wash the dishes before bed.',
+  'Let the evening go on. The dishes can wait until tomorrow or later.'
+];
+
+const TOPIC_CHAT = {
+  cleanliness: 'dishes and mess in the kitchen',
+  guests: 'friends over on weeknights',
+  noise: 'noise at night',
+  space: 'stuff left in the living room'
+};
+
+let S = null; // state
+let PROFILES = [];
+
+// ---------- helpers ----------
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const rent = (n) => '₪' + Number(n).toLocaleString('en-US');
+const byId = (id) => PROFILES.find((p) => p.id === id);
+
+function uid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private mode: keep going in memory */ }
+}
+function loadState() {
+  try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; }
+}
+
+function freshState(code, first) {
+  return {
+    v: 1, sid: uid(), code, idea: first, assigned: first, firstSeen: null,
+    consent: false, basics: null, editBasics: false,
+    timer: null, times: {},
+    ryan: { step: 'habits' },
+    oz: { step: 'swipe' },
+    final: null,
+    pending: []
+  };
+}
+
+// ---------- timing (per step, paused while the page is hidden) ----------
+function tick() {
+  const t = S && S.timer;
+  if (t && t.start) {
+    S.times[t.key] = (S.times[t.key] || 0) + (Date.now() - t.start);
+    t.start = Date.now();
+  }
+}
+function stepMs(key) {
+  tick();
+  return Math.round(S.times[key] || 0);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!S || !S.timer) return;
+  if (document.hidden) { tick(); S.timer.start = null; persist(); flush(); }
+  else S.timer.start = Date.now();
+});
+window.addEventListener('pagehide', () => { if (S) { tick(); persist(); } });
+
+// ---------- saving: one batch per finished step, never blocks the tester ----------
+function save(idea, step, obj) {
+  const fields = Object.entries(obj)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => [k, v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)]);
+  S.pending.push({ batch: uid(), session: S.sid, code: S.code, first: S.firstSeen, idea, step, fields });
+  persist();
+  flush();
+}
+let flushing = false;
+async function flush() {
+  if (flushing || !S || !S.pending.length) return;
+  flushing = true;
+  try {
+    while (S.pending.length) {
+      const r = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(S.pending[0]),
+        keepalive: true
+      });
+      if (r.ok || r.status === 400) { S.pending.shift(); persist(); } // 400 will never succeed: drop it
+      else break;
+    }
+  } catch (e) { /* offline or server down: retry on the next save */ }
+  flushing = false;
+}
+
+// ---------- screen routing ----------
+function screenKey() {
+  if (!S.consent) return 'shared:start';
+  if (!S.basics || S.editBasics) return 'shared:basics';
+  return S.idea + ':' + S[S.idea].step;
+}
+
+function render(scroll = true) {
+  const key = screenKey();
+  if (!S.timer || S.timer.key !== key) {
+    tick();
+    S.timer = { key, start: document.hidden ? null : Date.now() };
+  }
+  persist();
+  const [idea, step] = key.split(':');
+  const body = SCREENS[idea === 'shared' ? step : idea + '_' + step]();
+  app.innerHTML = (S.consent ? toggleHTML() : '') + body;
+  bindSwipe();
+  if (scroll) {
+    window.scrollTo(0, 0);
+    const h = app.querySelector('h1');
+    if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
+  }
+}
+
+function go(idea, step) {
+  S[idea].step = step;
+  render();
+}
+
+function toggleHTML() {
+  const b = (idea) => {
+    const cur = S.idea === idea;
+    const done = S[idea].done ? ' (done)' : '';
+    return `<button type="button" data-act="idea" data-idea="${idea}"${cur ? ' aria-current="page"' : ''}>${IDEA_NAME[idea]}${done}</button>`;
+  };
+  return `<nav class="toggle" aria-label="Choose idea">${b('ryan')}${b('oz')}</nav>`;
+}
+
+// ---------- form helpers ----------
+function radios(name, legend, opts, value) {
+  return `<fieldset><legend>${legend}</legend>${opts
+    .map(([v, label]) => `<label class="opt"><input type="radio" name="${name}" value="${esc(v)}"${String(value) === String(v) ? ' checked' : ''}> ${label}</label>`)
+    .join('')}</fieldset>`;
+}
+function checks(name, legend, opts, values = []) {
+  return `<fieldset><legend>${legend}</legend>${opts
+    .map(([v, label]) => `<label class="opt"><input type="checkbox" name="${name}" value="${esc(v)}"${values.includes(v) ? ' checked' : ''}> ${label}</label>`)
+    .join('')}</fieldset>`;
+}
+function rating(name, legend) {
+  const opts = [1, 2, 3, 4, 5].map((n) => `<label class="opt"><input type="radio" name="${name}" value="${n}"> ${n}</label>`).join('');
+  return `<fieldset><legend>${legend}</legend><div class="rating">${opts}</div><div class="rating-ends"><span>1 Not at all</span><span>5 Very well</span></div></fieldset>`;
+}
+function form(id, inner, button) {
+  return `<form data-form="${id}" novalidate>${inner}<p class="error" role="alert"></p><button class="main" type="submit">${button}</button></form>`;
+}
+function fail(formEl, msg) {
+  formEl.querySelector('.error').textContent = msg;
+}
+const val = (fd, k) => { const v = fd.get(k); return v == null || v === '' ? null : String(v); };
+
+const MEET_OPTS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
+
+function moveInOptions() {
+  const out = [];
+  const d = new Date();
+  for (let i = 0; i < 12; i++) {
+    const y = d.getFullYear() + Math.floor((d.getMonth() + i) / 12);
+    const m = ((d.getMonth() + i) % 12) + 1;
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    out.push([ym, M.formatMonth(ym)]);
+  }
+  out.push(['flexible', 'Flexible / not sure yet']);
+  return out;
+}
+
+// ---------- screens ----------
+const SCREENS = {};
+
+SCREENS.start = () => `
+<h1>Cozi: a short test</h1>
+<p>This is a test of two early ideas for finding a flatmate in Tel Aviv. It takes about 10 minutes.</p>
+<p><strong>All profiles are fictional.</strong> Nothing you do here is sent to anyone. We never ask your name.</p>
+${form('start', `
+<label class="opt"><input type="checkbox" name="eligible" value="yes"> I am 21–28 and looking, or will look, for a shared home in Tel Aviv.</label>
+<label class="opt"><input type="checkbox" name="agree" value="yes"> I agree to my anonymous answers being saved, including kosher and Shabbat answers if I give them.</label>`, 'Start')}`;
+
+SCREENS.basics = () => {
+  const b = S.basics || {};
+  const editing = S.editBasics;
+  return `
+<h1>About you</h1>
+<p>Asked once, used in both ideas.</p>
+${form('basics', `
+<label class="field" for="age">Age</label>
+<input id="age" name="age" type="number" inputmode="numeric" min="21" max="28" value="${b.age || ''}">
+<p></p>
+<label class="field" for="rent">Maximum monthly rent for your room (₪)</label>
+<input id="rent" name="maxRent" type="number" inputmode="numeric" min="500" step="100" placeholder="e.g. 3500" value="${b.maxRent || ''}">
+<p></p>
+${checks('areas', 'Areas (choose any)', M.AREAS.map((a) => [a, a]), b.areas || [])}
+<label class="field" for="moveIn">Move-in month</label>
+<select id="moveIn" name="moveIn"><option value="">Choose…</option>${moveInOptions()
+    .map(([v, l]) => `<option value="${v}"${b.moveIn === v ? ' selected' : ''}>${l}</option>`)
+    .join('')}</select>
+<p></p>
+${radios('smokes', 'Do you smoke at home?', [['yes', 'Yes'], ['no', 'No']], b.smokes == null ? '' : b.smokes ? 'yes' : 'no')}
+${radios('pets', 'Will you bring a pet?', [['yes', 'Yes'], ['no', 'No']], b.pets == null ? '' : b.pets ? 'yes' : 'no')}
+${radios('kitchen', 'Kitchen (you can skip this)', [['need', 'I need kosher'], ['happy', 'I’m happy to keep kosher'], ['not', 'I prefer not kosher'], ['skip', 'Skip']], b.kitchen === undefined ? '' : b.kitchen || 'skip')}`,
+    editing ? 'Save' : 'Next')}`;
+};
+
+// ----- Ryan's idea -----
+const BEDTIMES = [[22, '22:00 or earlier'], [23, '23:00'], [24, '00:00'], [25, '01:00'], [26, '02:00 or later']];
+const DB_OPTS = [
+  ['cleaning', 'Cleaning: only people who do dishes as often as I do, or more'],
+  ['kosher', 'Kosher: only kitchens the same as mine'],
+  ['shabbat', 'Shabbat: only people who keep it at home like I do'],
+  ['smoking', 'Smoking: only people who don’t smoke at home'],
+  ['pets', 'Pets: only people without pets']
+];
+
+SCREENS.ryan_habits = () => {
+  const h = S.ryan.habits || {};
+  return `
+<h1>How you live</h1>
+${form('habits', `
+${radios('bedtime', 'Weeknight bedtime', BEDTIMES, h.bedtime)}
+${radios('quiet', 'At home you want it…', [[0, 'Quiet'], [1, 'A mix'], [2, 'Lively']], h.quiet)}
+${radios('guests', 'Friends over', [[0, 'Rarely'], [1, 'Sometimes'], [2, 'Often']], h.guests)}
+${radios('dishes', 'You do the dishes…', [[0, 'Right away'], [1, 'The same day'], [2, 'When they pile up']], h.dishes)}
+${radios('shabbat', 'Shabbat at home (you can skip this)', [[0, 'Observed'], [1, 'Partly observed'], [2, 'Not observed'], ['skip', 'Skip']], h.shabbat === undefined ? '' : h.shabbat == null ? 'skip' : h.shabbat)}
+${checks('db', 'Deal-breakers (optional)', DB_OPTS, S.ryan.dealbreakers || [])}`, 'See my matches')}`;
+};
+
+function noMatchesHTML(res, idea) {
+  const fix = res.loosen
+    ? `<button class="main" type="button" data-act="loosen" data-idea="${idea}">Do that</button>`
+    : '';
+  return `
+<h1>No matches yet</h1>
+<p>${esc(res.message)}</p>
+${fix}
+<button class="${fix ? 'secondary' : 'main'}" type="button" data-act="editBasics">Change my basics</button>
+${idea === 'ryan' ? '<button class="secondary" type="button" data-act="ryanHabits">Change how you live</button>' : ''}`;
+}
+
+function matchListHTML(matches, line1, line2) {
+  return `<ol class="matches">${matches
+    .slice(0, 5)
+    .map((m) => `<li><strong>${esc(m.profile.name)}</strong>, ${esc(m.profile.area)}, ${rent(m.profile.rent)} a month. <strong>${m.pct}% match</strong><br>${esc(m[line1])}<br>Talk about: ${esc(m[line2])}</li>`)
+    .join('')}</ol>`;
+}
+
+function ryanRank() {
+  return M.rankRyan(S.basics, S.ryan.habits, S.ryan.dealbreakers, PROFILES);
+}
+
+SCREENS.ryan_matches = () => {
+  const res = ryanRank();
+  if (!res.matches.length) return noMatchesHTML(res, 'ryan');
+  const top = res.matches[0].profile;
+  return `
+<h1>Your matches</h1>
+<p>Best first. All fictional.</p>
+${matchListHTML(res.matches, 'matchOn', 'talk')}
+${form('ryanMatches', rating('picture', `Your top match is ${esc(top.name)}. How well can you picture living with ${esc(top.name)}?`), `See a day with ${esc(top.name)}`)}`;
+};
+
+const DAY = [['morning', 'Morning'], ['evening', 'Evening'], ['night', 'Night'], ['kitchen', 'Kitchen and cleaning'], ['guests', 'Guests'], ['weekend', 'Weekend']];
+
+function profileLine(p) {
+  return `${esc(p.name)}, ${p.age}. ${esc(p.area)}. ${rent(p.rent)} a month. Room free from ${M.formatMonth(p.moveIn)}.`;
+}
+
+SCREENS.ryan_day = () => {
+  const p = byId(S.ryan.top);
+  const diffs = M.dayDifferences(S.basics, S.ryan.habits, p);
+  return `
+<h1>A day with ${esc(p.name)}</h1>
+<p>${profileLine(p)}</p>
+${DAY.map(([k, t]) => `<h2>${t}</h2><p>${esc(p.day[k])}</p>${diffs[k].map((d) => `<p class="differs">Differs from you: ${esc(d)}</p>`).join('')}`).join('')}
+<button class="main" type="button" data-act="ryanDayDone">Next</button>`;
+};
+
+SCREENS.ryan_choice = () => {
+  const p = byId(S.ryan.top);
+  if (S.ryan.choice != null) {
+    const same = S.ryan.choice === p.choice;
+    return `
+<h1>${esc(p.name)}’s choice</h1>
+<p>${SCENARIO}</p>
+<h2>You</h2><p>${CHOICES[S.ryan.choice]}</p>
+<h2>${esc(p.name)}</h2><p>${CHOICES[p.choice]}</p>
+<p>“${esc(p.choiceWhy)}”</p>
+<p><strong>${same ? 'Same as you.' : 'Different from you.'}</strong></p>
+<button class="main" type="button" data-act="ryanChoiceDone">Next</button>`;
+  }
+  return `
+<h1>What would you do?</h1>
+<p>${SCENARIO}</p>
+${form('ryanChoice', radios('choice', 'Pick one', CHOICES.map((c, i) => [i, c])), `See what ${esc(p.name)} would do`)}`;
+};
+
+SCREENS.ryan_meet = () => {
+  const p = byId(S.ryan.top);
+  const m = M.ryanMatch(S.basics, S.ryan.habits, p);
+  return `
+<h1>Would you meet ${esc(p.name)}?</h1>
+<p>Three things to ask face to face:</p>
+<ol>${m.asks.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>
+${form('ryanMeet', radios('meet', `Would you meet ${esc(p.name)}?`, MEET_OPTS), 'Next')}`;
+};
+
+// ----- Oz's idea -----
+function ozPlan() {
+  if (!S.oz.plan) S.oz.plan = M.newPlan();
+  return S.oz.plan;
+}
+
+SCREENS.oz_swipe = () => {
+  const plan = ozPlan();
+  const q = M.planNext(plan);
+  const n = plan.answers.length + 1;
+  return `
+<h1>Is this OK with you?</h1>
+<p>Picture living with a flatmate. Tap, or swipe the picture: left = bothers me, right = OK.</p>
+<progress max="${M.MAX_ANSWERS}" value="${n - 1}"></progress>
+<p>Scene ${n} of up to ${M.MAX_ANSWERS}</p>
+<h2>${SCENES[q.topic].title}</h2>
+<div id="swipe-area">${sceneSVG(q.topic, q.level)}</div>
+<p>${esc(sceneCaption(q.topic, q.level))}</p>
+<div class="swipe">
+<button type="button" data-act="swipe" data-bothers="1">Bothers me</button>
+<button type="button" data-act="swipe" data-bothers="0">OK</button>
+</div>`;
+};
+
+function ozRank() {
+  return M.rankOz(S.basics, S.oz.thresholds, PROFILES);
+}
+
+SCREENS.oz_matches = () => {
+  const res = ozRank();
+  if (!res.matches.length) return noMatchesHTML(res, 'oz');
+  const top = res.matches[0].profile;
+  return `
+<h1>Your top matches</h1>
+<p>Ranked by how close the scenes that bother you are. All fictional.</p>
+${matchListHTML(res.matches, 'closeOn', 'talk')}
+${form('ozMatches', rating('picture', `Your top match is ${esc(top.name)}. How well can you picture living with ${esc(top.name)}?`), `Compare with ${esc(top.name)}`)}`;
+};
+
+function sceneOrNever(topic, t, who) {
+  if (t >= M.NEVER) return `${sceneSVG(topic, 8)}<p>Nothing bothered ${who}, not even this.</p>`;
+  return `${sceneSVG(topic, t)}<p>${esc(sceneCaption(topic, t))}</p>`;
+}
+
+SCREENS.oz_compare = () => {
+  const p = byId(S.oz.top);
+  const m = M.ozMatch(S.oz.thresholds, p);
+  return `
+<h1>You and ${esc(p.name)}</h1>
+<p>${profileLine(p)}</p>
+<p>For each topic: the first scene that bothers each of you.</p>
+${m.gaps.map((g) => `
+<h2>${M.TOPIC_NAMES[g.topic]}</h2>
+<div class="pair">
+<div><p><strong>Bothers you from here</strong></p>${sceneOrNever(g.topic, g.mine, 'you')}</div>
+<div><p><strong>Bothers ${esc(p.name)} from here</strong></p>${sceneOrNever(g.topic, g.theirs, esc(p.name))}</div>
+</div>
+<p>${g.gap === 0 ? 'Same point.' : esc(M.gapText(g, p.name))}</p>`).join('')}
+<button class="main" type="button" data-act="ozCompareDone">Chat with ${esc(p.name)}</button>`;
+};
+
+function whenBothers(topic, t) {
+  return t >= M.NEVER ? 'never, even at the most' : '“' + sceneCaption(topic, t).replace(/\.$/, '') + '”';
+}
+
+SCREENS.oz_chat = () => {
+  const p = byId(S.oz.top);
+  const m = M.ozMatch(S.oz.thresholds, p);
+  const g = m.largest;
+  const lines = [
+    [p.name, `Hi! Cozi says we could be a good fit. Want to come and see the flat in ${p.area}?`],
+    ['You', g.gap === 0 ? 'Hi! Maybe. How do you like to run the flat?' : `Hi! Maybe. How do you feel about ${TOPIC_CHAT[g.topic]}?`],
+    [p.name, g.gap === 0 ? 'Pretty easy-going. Let’s talk when we meet.' : `Honestly? It starts to bother me at about: ${whenBothers(g.topic, g.theirs)}`],
+    [p.name, 'Let’s meet and talk properly.']
+  ];
+  const tip = g.gap === 0
+    ? 'You and ' + p.name + ' reacted the same to every scene. Ask how you’d split chores.'
+    : `Your biggest gap is ${M.TOPIC_NAMES[g.topic].toLowerCase()}. ${p.name} is bothered ${g.theirs < g.mine ? 'sooner' : 'later'} than you (${g.gap} level${g.gap === 1 ? '' : 's'} apart). It bothers you from: ${whenBothers(g.topic, g.mine)}. Ask about it when you meet.`;
+  return `
+<h1>Chat with ${esc(p.name)}</h1>
+<p><strong>Pretend chat.</strong> ${esc(p.name)} is fictional. Nothing is sent to anyone.</p>
+<div class="chat">${lines.map(([who, t]) => `<p><strong>${esc(who)}:</strong> ${esc(t)}</p>`).join('')}</div>
+<h2>Tip from Cozi</h2>
+<p>${esc(tip)}</p>
+<button class="main" type="button" data-act="ozChatDone">Set up the meeting</button>`;
+};
+
+SCREENS.oz_meet = () => {
+  const p = byId(S.oz.top);
+  return `
+<h1>Set up the meeting</h1>
+<p>Nothing is sent to anyone.</p>
+${form('ozMeet', radios('meet', `Would you meet ${esc(p.name)}?`, MEET_OPTS), 'Next')}`;
+};
+
+// ----- shared end of each idea -----
+function feedbackHTML(idea) {
+  const p = byId(S[idea].top);
+  const n = esc(p.name);
+  return `
+<h1>A few last questions</h1>
+${form('feedback', `
+${rating('picture', `How well can you picture living with ${n} now?`)}
+<label class="field" for="learned">What did you learn about how ${n} lives?</label>
+<textarea id="learned" name="learned"></textarea><p></p>
+<label class="field" for="still">What did you still want to know?</label>
+<textarea id="still" name="still"></textarea><p></p>
+<label class="field" for="unc">Was anything uncomfortable?</label>
+<textarea id="unc" name="unc"></textarea>`, 'Finish')}`;
+}
+SCREENS.ryan_feedback = () => feedbackHTML('ryan');
+SCREENS.oz_feedback = () => feedbackHTML('oz');
+
+function doneHTML(idea) {
+  const other = OTHER[idea];
+  if (!S[other].done) {
+    return `
+<h1>Thanks! You finished ${IDEA_NAME[idea]}.</h1>
+<p>Now please try ${IDEA_NAME[other]}. It shows the same kind of people in a different way.</p>
+<button class="main" type="button" data-act="idea" data-idea="${other}">Try ${IDEA_NAME[other]}</button>`;
+  }
+  if (!S.final) {
+    return `
+<h1>Last question</h1>
+${form('final', `
+${radios('which', 'Which helped you more to see how someone lives?', [['ryan', IDEA_NAME.ryan + ' (a day in their life)'], ['oz', IDEA_NAME.oz + ' (swiping scenes)'], ['neither', 'Neither']])}
+<label class="field" for="why">Why?</label>
+<textarea id="why" name="why"></textarea>`, 'Send')}`;
+  }
+  return `
+<h1>All done. Thank you!</h1>
+<p>Your answers are saved. You can close this page.</p>
+<button class="secondary small" type="button" data-act="reset">Start again as a new tester</button>`;
+}
+SCREENS.ryan_done = () => doneHTML('ryan');
+SCREENS.oz_done = () => doneHTML('oz');
+
+// ---------- form submits ----------
+const SUBMIT = {};
+
+SUBMIT.start = (fd, f) => {
+  if (!fd.get('eligible') || !fd.get('agree')) return fail(f, 'Please tick both boxes to take part.');
+  S.consent = true;
+  render();
+};
+
+SUBMIT.basics = (fd, f) => {
+  const age = Number(fd.get('age'));
+  const maxRent = Number(fd.get('maxRent'));
+  let areas = fd.getAll('areas').map(String);
+  const moveIn = val(fd, 'moveIn');
+  const smokes = val(fd, 'smokes');
+  const pets = val(fd, 'pets');
+  const kitchen = val(fd, 'kitchen');
+  const missing = [];
+  if (!(age >= 21 && age <= 28)) missing.push('age (21–28)');
+  if (!(maxRent >= 500)) missing.push('maximum rent');
+  if (!areas.length) missing.push('at least one area');
+  if (!moveIn) missing.push('move-in month');
+  if (!smokes) missing.push('smoking');
+  if (!pets) missing.push('pets');
+  if (missing.length) return fail(f, 'Please add: ' + missing.join(', ') + '.');
+  if (areas.includes(M.ANY_AREA)) areas = [M.ANY_AREA];
+  const wasEditing = S.editBasics;
+  S.basics = { age, maxRent, areas, moveIn, smokes: smokes === 'yes', pets: pets === 'yes', kitchen: !kitchen || kitchen === 'skip' ? null : kitchen };
+  S.editBasics = false;
+  if (!S.firstSeen) S.firstSeen = S.idea;
+  const b = S.basics;
+  save('shared', wasEditing ? 'basics_edit' : 'basics', {
+    eligible: 'yes', consent: 'yes', assigned_first: S.assigned,
+    age: b.age, max_rent: b.maxRent, areas: b.areas.join('|'), move_in: b.moveIn,
+    smokes: b.smokes ? 'yes' : 'no', pets: b.pets ? 'yes' : 'no', kitchen: b.kitchen || 'skipped',
+    screen_width: window.innerWidth,
+    time_start_ms: wasEditing ? undefined : stepMs('shared:start'),
+    time_ms: stepMs('shared:basics')
+  });
+  render();
+};
+
+SUBMIT.habits = (fd, f) => {
+  const need = { bedtime: 'bedtime', quiet: 'quiet or lively', guests: 'friends over', dishes: 'dishes' };
+  const missing = Object.keys(need).filter((k) => val(fd, k) == null).map((k) => need[k]);
+  if (missing.length) return fail(f, 'Please answer: ' + missing.join(', ') + '.');
+  const sh = val(fd, 'shabbat');
+  S.ryan.habits = {
+    bedtime: Number(fd.get('bedtime')), quiet: Number(fd.get('quiet')), guests: Number(fd.get('guests')),
+    dishes: Number(fd.get('dishes')), shabbat: sh == null || sh === 'skip' ? null : Number(sh)
+  };
+  S.ryan.dealbreakers = fd.getAll('db').map(String);
+  const h = S.ryan.habits;
+  save('ryan', 'habits', {
+    bedtime: h.bedtime, quiet: h.quiet, guests: h.guests, dishes: h.dishes,
+    shabbat: h.shabbat == null ? 'skipped' : h.shabbat,
+    dealbreakers: S.ryan.dealbreakers.join('|'),
+    time_ms: stepMs('ryan:habits')
+  });
+  go('ryan', 'matches');
+};
+
+function saveMatches(idea, res, picture) {
+  const top = res.matches[0];
+  S[idea].top = top.profile.id;
+  S[idea].topName = top.profile.name;
+  save(idea, 'matches', {
+    match_count: res.matches.length,
+    match_list: res.matches.map((m) => m.profile.id + ':' + m.pct).join('|'),
+    top_id: top.profile.id, top_name: top.profile.name, top_pct: top.pct,
+    picture_start: picture,
+    time_ms: stepMs(idea + ':matches')
+  });
+}
+
+SUBMIT.ryanMatches = (fd, f) => {
+  const picture = val(fd, 'picture');
+  if (!picture) return fail(f, 'Please choose 1 to 5.');
+  saveMatches('ryan', ryanRank(), picture);
+  go('ryan', 'day');
+};
+
+SUBMIT.ryanChoice = (fd, f) => {
+  const c = val(fd, 'choice');
+  if (c == null) return fail(f, 'Please pick one.');
+  S.ryan.choice = Number(c);
+  const p = byId(S.ryan.top);
+  save('ryan', 'choice', {
+    choice_you: S.ryan.choice, choice_them: p.choice, choice_same: S.ryan.choice === p.choice ? 'yes' : 'no',
+    time_ms: stepMs('ryan:choice')
+  });
+  render();
+};
+
+SUBMIT.ryanMeet = (fd, f) => {
+  const meet = val(fd, 'meet');
+  if (!meet) return fail(f, 'Please choose Yes, Maybe or No.');
+  const m = M.ryanMatch(S.basics, S.ryan.habits, byId(S.ryan.top));
+  save('ryan', 'meet', { meet, asks: m.asks.join(' | '), time_ms: stepMs('ryan:meet') });
+  go('ryan', 'feedback');
+};
+
+SUBMIT.ozMatches = (fd, f) => {
+  const picture = val(fd, 'picture');
+  if (!picture) return fail(f, 'Please choose 1 to 5.');
+  saveMatches('oz', ozRank(), picture);
+  go('oz', 'compare');
+};
+
+SUBMIT.ozMeet = (fd, f) => {
+  const meet = val(fd, 'meet');
+  if (!meet) return fail(f, 'Please choose Yes, Maybe or No.');
+  save('oz', 'meet', { meet, time_ms: stepMs('oz:meet') });
+  go('oz', 'feedback');
+};
+
+SUBMIT.feedback = (fd, f) => {
+  const picture = val(fd, 'picture');
+  if (!picture) return fail(f, 'Please choose 1 to 5.');
+  const idea = S.idea;
+  save(idea, 'feedback', {
+    picture_end: picture, picture_about: S[idea].top,
+    learned: (val(fd, 'learned') || '').slice(0, 2000),
+    still_want: (val(fd, 'still') || '').slice(0, 2000),
+    uncomfortable: (val(fd, 'unc') || '').slice(0, 2000),
+    time_ms: stepMs(idea + ':feedback')
+  });
+  S[idea].done = true;
+  go(idea, 'done');
+};
+
+SUBMIT.final = (fd, f) => {
+  const which = val(fd, 'which');
+  if (!which) return fail(f, 'Please choose one.');
+  S.final = { which, why: (val(fd, 'why') || '').slice(0, 2000) };
+  save('both', 'final', { which_helped: which, why: S.final.why, time_ms: stepMs(screenKey()) });
+  render();
+};
+
+// ---------- button actions ----------
+const ACT = {};
+
+ACT.idea = (el) => {
+  S.idea = el.dataset.idea;
+  render();
+};
+
+ACT.swipe = (el) => answerSwipe(el.dataset.bothers === '1');
+
+function answerSwipe(bothers) {
+  const plan = ozPlan();
+  M.planAnswer(plan, bothers);
+  if (M.planNext(plan)) return render(false);
+  S.oz.thresholds = M.planThresholds(plan);
+  const c = M.planConsistency(plan);
+  const yn = (b) => (b ? 'bothers' : 'ok');
+  const fields = {
+    topic_order: plan.order.join('|'),
+    answers_count: plan.answers.length
+  };
+  plan.answers.forEach((a) => {
+    fields['swipe_' + String(a.n).padStart(2, '0')] = `${a.topic}:${a.level}:${yn(a.bothers)}${a.repeat ? ':repeat' : ''}`;
+  });
+  for (const t of M.TOPICS) fields['threshold_' + t] = S.oz.thresholds[t] >= M.NEVER ? 'never' : S.oz.thresholds[t];
+  Object.assign(fields, {
+    consistency_scene: `${c.topic}:${c.level}`, consistency_first: yn(c.first), consistency_second: yn(c.second),
+    consistency_same: c.same ? 'yes' : 'no', time_ms: stepMs('oz:swipe')
+  });
+  save('oz', 'swipe', fields);
+  go('oz', 'matches');
+}
+
+ACT.loosen = (el) => {
+  const idea = el.dataset.idea;
+  const res = idea === 'ryan' ? ryanRank() : ozRank();
+  const s = res.loosen;
+  if (!s) return;
+  if (s.key === 'area') S.basics.areas = [M.ANY_AREA];
+  else if (s.key === 'rent') S.basics.maxRent = s.rent;
+  else if (s.key === 'moveIn') S.basics.moveIn = 'flexible';
+  else if (s.key.startsWith('db:')) S.ryan.dealbreakers = S.ryan.dealbreakers.filter((d) => d !== s.key.slice(3));
+  save(idea, 'loosen', { filter: s.key, value: s.key === 'rent' ? s.rent : '' });
+  render();
+};
+ACT.editBasics = () => { S.editBasics = true; render(); };
+ACT.ryanHabits = () => go('ryan', 'habits');
+
+ACT.ryanDayDone = () => {
+  const p = byId(S.ryan.top);
+  const diffs = M.dayDifferences(S.basics, S.ryan.habits, p);
+  save('ryan', 'day', {
+    differences_shown: Object.values(diffs).flat().length,
+    time_ms: stepMs('ryan:day')
+  });
+  go('ryan', 'choice');
+};
+ACT.ryanChoiceDone = () => go('ryan', 'meet');
+ACT.ozCompareDone = () => {
+  save('oz', 'compare', { time_ms: stepMs('oz:compare') });
+  go('oz', 'chat');
+};
+ACT.ozChatDone = () => {
+  save('oz', 'chat', { tip_topic: M.ozMatch(S.oz.thresholds, byId(S.oz.top)).largest.topic, time_ms: stepMs('oz:chat') });
+  go('oz', 'meet');
+};
+ACT.reset = () => {
+  if (!confirm('Start again as a new tester? This clears answers on this device (saved answers stay saved).')) return;
+  try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+  location.reload();
+};
+
+app.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const fn = SUBMIT[f.dataset.form];
+  if (fn) fn(new FormData(f), f);
+});
+app.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el);
+});
+
+// ---------- swipe gesture on the scene ----------
+function bindSwipe() {
+  const area = document.getElementById('swipe-area');
+  if (!area) return;
+  let x0 = null;
+  let y0 = null;
+  area.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  area.addEventListener('touchend', (e) => {
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    const dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) answerSwipe(dx < 0);
+  });
+}
+document.addEventListener('keydown', (e) => {
+  if (!document.getElementById('swipe-area')) return;
+  if (e.key === 'ArrowLeft') answerSwipe(true);
+  if (e.key === 'ArrowRight') answerSwipe(false);
+});
+
+// ---------- start-up ----------
+function message(title, text) {
+  app.innerHTML = `<h1>${title}</h1><p>${text}</p>`;
+}
+
+async function init() {
+  const q = new URLSearchParams(location.search);
+  const code = (q.get('code') || '').trim().toUpperCase();
+  const ideaParam = q.get('idea');
+  try {
+    const r = await fetch('profiles.json', { cache: 'no-cache' });
+    PROFILES = (await r.json()).profiles;
+  } catch (e) {
+    return message('Something went wrong', 'Please reload the page.');
+  }
+  const stored = loadState();
+  if (stored && stored.v === 1 && (!code || stored.code === code)) {
+    S = stored;
+  } else if (code) {
+    let first = 'ryan';
+    try {
+      const r = await fetch('/api/invite?code=' + encodeURIComponent(code));
+      if (r.status === 404) return message('This invite link is not valid', 'Please check the link you were sent.');
+      if (r.ok) first = (await r.json()).first || 'ryan';
+    } catch (e) { /* cannot check right now: let the tester continue */ }
+    if (ideaParam === 'ryan' || ideaParam === 'oz') first = ideaParam;
+    S = freshState(code, first);
+  } else {
+    return message('Cozi test', 'You need an invite link to take part.');
+  }
+  render();
+  flush();
+}
+
+init();
