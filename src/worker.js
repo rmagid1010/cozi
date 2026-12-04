@@ -48,6 +48,28 @@ export function validBatch(b, codes) {
   return null;
 }
 
+// Same as migrations/0001_init.sql. Runs once per Worker instance so a freshly
+// created database works without a manual migration step.
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    batch_id TEXT NOT NULL, seq INTEGER NOT NULL, session_id TEXT NOT NULL,
+    invite_code TEXT NOT NULL, first_idea TEXT, idea TEXT NOT NULL, step TEXT NOT NULL,
+    field TEXT NOT NULL, value TEXT, UNIQUE (batch_id, seq))`,
+  'CREATE INDEX IF NOT EXISTS results_session ON results (session_id)'
+];
+let schemaReady = null;
+function ensureSchema(db) {
+  if (!schemaReady) {
+    schemaReady = db.batch(SCHEMA.map((q) => db.prepare(q))).catch((e) => {
+      schemaReady = null;
+      throw e;
+    });
+  }
+  return schemaReady;
+}
+
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
@@ -84,6 +106,7 @@ export default {
       }
       const err = validBatch(b, codes);
       if (err) return json({ ok: false, error: err }, 400);
+      await ensureSchema(env.DB);
       const stmt = env.DB.prepare(
         'INSERT OR IGNORE INTO results (batch_id, seq, session_id, invite_code, first_idea, idea, step, field, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       );
@@ -100,6 +123,7 @@ export default {
       const auth = request.headers.get('authorization') || '';
       const given = auth.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('key') || '';
       if (!env.EXPORT_SECRET || !same(given, env.EXPORT_SECRET)) return json({ ok: false }, 401);
+      await ensureSchema(env.DB);
       const cols = ['created_at', 'session_id', 'invite_code', 'first_idea', 'idea', 'step', 'field', 'value'];
       const { results } = await env.DB.prepare(
         `SELECT ${cols.join(', ')} FROM results ORDER BY session_id, id`

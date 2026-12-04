@@ -57,23 +57,11 @@ npm test
 
 To test as a new tester on the same device, finish both ideas and tap "Start again as a new tester", or open a private window. Progress is per device and per invite code.
 
-## Create the D1 database
+## The D1 database
 
-```bash
-npx wrangler login
-```
+Nothing to do by hand. `wrangler.jsonc` has no `database_id`, so on the first deploy Wrangler creates a D1 database named `cozi` and binds it to the Worker. The Worker creates its `results` table on the first save. You can see the database in the Cloudflare dashboard under Storage & Databases, D1.
 
-```bash
-npx wrangler d1 create cozi
-```
-
-Copy the `database_id` it prints into `wrangler.jsonc` (replace the `00000000-...` placeholder), commit, then create the table:
-
-```bash
-npm run db:remote
-```
-
-The database id is not a secret; it is useless without your Cloudflare login.
+If you would rather use a database you created yourself (`npx wrangler d1 create cozi`), add its `"database_id"` to the `d1_databases` entry in `wrangler.jsonc`. The id is not a secret.
 
 ## Set the secrets
 
@@ -102,8 +90,7 @@ Use a long random value. You can also set both in the Cloudflare dashboard: Work
 1. Cloudflare dashboard, Workers & Pages, Create, Import a repository.
 2. Pick `rmagid1010/cozi`, branch `main`.
 3. Build command: leave empty. Deploy command: `npx wrangler deploy`.
-4. Make sure `wrangler.jsonc` has your real `database_id` (see above) before the first deploy.
-5. Add the two secrets (above) if you have not yet.
+4. Add the two secrets (above). Until `INVITE_CODES` is set, every invite link says it is not valid.
 
 Every push to `main` then deploys. To deploy by hand instead: `npm run deploy`.
 

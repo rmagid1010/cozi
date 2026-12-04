@@ -12,8 +12,8 @@
     {
       "binding": "DB",
       "database_name": "cozi",
-      // Replace with the id printed by: npx wrangler d1 create cozi
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // No database_id: on the first deploy Wrangler creates a D1 database named "cozi"
+      // and binds it. The Worker creates its table itself (see ensureSchema).
       "migrations_dir": "migrations"
     }
   ],
