@@ -1,11 +1,9 @@
-// The fictional people, built into the app. All are fictional.
-// Edit here; see README "Editing profiles".
-// All people are fictional.
-// See README 'Editing profiles'.
+// The fictional people, built into the app. All are fictional. Edit here.
 // ryan: bedtime 22=22:00 or earlier, 23, 24=00:00, 25=01:00, 26=02:00 or later; quiet 0 quiet/1 mix/2 lively; guests 0 rarely/1 sometimes/2 often; dishes 0 right away/1 same day/2 when they pile up; shabbat 0 observed/1 partly/2 not observed.
 // kitchen: need/happy/not.
 // oz: first level (1-8) that bothers them, 9 = never.
-// choice: 0, 1 or 2 (see scenario in app.js).
+// pet: "cat" or "dog" when pets is true.
+// playOut: 0 ask for quiet, 1 join for a bit, 2 wear headphones (see PLAY_OUT in app.js).
 
 export const PROFILES = [
   {
@@ -42,8 +40,8 @@ export const PROFILES = [
       "guests": "Friends over 3–4 evenings a week, usually 2–4 people. They leave by midnight on weeknights.",
       "weekend": "Friday dinner with friends, at home or out. Does not keep Shabbat. Saturday is beach and laundry."
     },
-    "choice": 1,
-    "choiceWhy": "Weeknights are when my friends are free. I always do the dishes before I sleep, even at 1:00."
+    "playOut": 1,
+    "playOutWhy": "If they are still going at 23:00, it is a good night. I would join for a drink."
   },
   {
     "id": "p02",
@@ -79,8 +77,8 @@ export const PROFILES = [
       "guests": "A friend over about once a month, usually for dinner. Done by 22:00.",
       "weekend": "Friday lunch at his parents' in Herzliya. Saturday hiking or cycling. Does not keep Shabbat."
     },
-    "choice": 0,
-    "choiceWhy": "I start work at 8:30. At 23:00 I want the flat quiet and the sink empty."
+    "playOut": 0,
+    "playOutWhy": "I would knock and ask nicely to keep it down. I am up at 6:30."
   },
   {
     "id": "p03",
@@ -93,6 +91,7 @@ export const PROFILES = [
     "smokes": false,
     "smokingOk": false,
     "pets": true,
+    "pet": "cat",
     "petsOk": true,
     "kitchen": "need",
     "ryan": {
@@ -116,8 +115,8 @@ export const PROFILES = [
       "guests": "Friends over once or twice a week, 2–3 people, usually until 23:00.",
       "weekend": "Keeps Shabbat at home: no music, no TV, phone off. Friday dinner with 4–6 friends, long and loud."
     },
-    "choice": 2,
-    "choiceWhy": "Good evenings don't happen often on weeknights. The dishes will still be there on Thursday."
+    "playOut": 2,
+    "playOutWhy": "Headphones on, and I keep studying. It is only once in a while."
   },
   {
     "id": "p04",
@@ -153,8 +152,8 @@ export const PROFILES = [
       "guests": "Partner stays over 2 nights a week. Friends over about once a week.",
       "weekend": "Friday dinner at home, big cooking. Keeps some of Shabbat: no work, but phone and TV are on."
     },
-    "choice": 1,
-    "choiceWhy": "I'd let people stay, but the dishes go in the dishwasher before bed."
+    "playOut": 2,
+    "playOutWhy": "Headphones. If it kept happening, I would bring it up the next day."
   },
   {
     "id": "p05",
@@ -167,6 +166,7 @@ export const PROFILES = [
     "smokes": false,
     "smokingOk": true,
     "pets": true,
+    "pet": "dog",
     "petsOk": true,
     "kitchen": "not",
     "ryan": {
@@ -190,8 +190,8 @@ export const PROFILES = [
       "guests": "Friends over most nights off, often 5 or more. Sometimes someone sleeps on the sofa.",
       "weekend": "Works Friday night. Saturday is sleep, beach and the dog. Does not keep Shabbat."
     },
-    "choice": 2,
-    "choiceWhy": "23:00 is early! I'd join them. Dishes are a tomorrow problem."
+    "playOut": 1,
+    "playOutWhy": "Join, obviously. 23:00 is early."
   },
   {
     "id": "p06",
@@ -227,8 +227,8 @@ export const PROFILES = [
       "guests": "Friends over 3–4 times a week, often for dinner. Sometimes 8 or more people on Thursdays.",
       "weekend": "Friday dinner at home most weeks. Keeps part of Shabbat: no cooking, but goes to the beach."
     },
-    "choice": 1,
-    "choiceWhy": "Let them stay, it's fun. But I can't sleep with a dirty sink, so I wash up first."
+    "playOut": 1,
+    "playOutWhy": "I would probably end up cooking for them."
   },
   {
     "id": "p07",
@@ -264,8 +264,8 @@ export const PROFILES = [
       "guests": "Rarely has people over. Prefers meeting friends out.",
       "weekend": "Works some Saturdays. Does not keep Shabbat. Friday morning market, then rest."
     },
-    "choice": 0,
-    "choiceWhy": "I'm up at 5:45. I'd ask kindly to wrap up, and wash up so the morning is easy."
+    "playOut": 0,
+    "playOutWhy": "I would ask for quiet. I am up at 5:45 for a shift."
   },
   {
     "id": "p08",
@@ -301,8 +301,8 @@ export const PROFILES = [
       "guests": "Study group over once or twice a week, 3–4 people.",
       "weekend": "Goes to his family in Be'er Sheva most Fridays for Friday dinner. Keeps part of Shabbat there. Back Saturday night."
     },
-    "choice": 2,
-    "choiceWhy": "I'd stay up with them. I'll get to the dishes in a day or two, honestly."
+    "playOut": 1,
+    "playOutWhy": "I would hang out with them for a bit."
   },
   {
     "id": "p09",
@@ -315,6 +315,7 @@ export const PROFILES = [
     "smokes": false,
     "smokingOk": false,
     "pets": true,
+    "pet": "cat",
     "petsOk": true,
     "kitchen": "need",
     "ryan": {
@@ -338,8 +339,8 @@ export const PROFILES = [
       "guests": "One or two friends over once a week, usually for dinner, gone by 22:30.",
       "weekend": "Friday dinner with family in Jaffa. Keeps part of Shabbat: phone off, no work, but drives to the beach."
     },
-    "choice": 0,
-    "choiceWhy": "On a Tuesday? I'd wrap it up and wash the dishes. I like waking up to a clean kitchen."
+    "playOut": 0,
+    "playOutWhy": "I would ask them kindly to keep it down after 23:00."
   },
   {
     "id": "p10",
@@ -375,8 +376,8 @@ export const PROFILES = [
       "guests": "Friends over 3–4 times a week, mostly early evening, 2–5 people.",
       "weekend": "Keeps Shabbat: no phone, no electricity. Big Friday dinners with 6–10 friends, singing until late."
     },
-    "choice": 1,
-    "choiceWhy": "Friends are welcome to stay. I just wash up before I go to bed."
+    "playOut": 0,
+    "playOutWhy": "I would ask kindly for quiet. Kindergarten starts at 7:30."
   },
   {
     "id": "p11",
@@ -412,8 +413,8 @@ export const PROFILES = [
       "guests": "Friends over about once a week, more on Thursdays.",
       "weekend": "Thursday night out. Does not keep Shabbat. Saturday cycling and brunch."
     },
-    "choice": 1,
-    "choiceWhy": "They can stay a bit. Dishes into the dishwasher now, takes two minutes."
+    "playOut": 2,
+    "playOutWhy": "Headphones on. If it was every week, we would talk."
   },
   {
     "id": "p12",
@@ -426,6 +427,7 @@ export const PROFILES = [
     "smokes": false,
     "smokingOk": true,
     "pets": true,
+    "pet": "dog",
     "petsOk": true,
     "kitchen": "happy",
     "ryan": {
@@ -449,7 +451,7 @@ export const PROFILES = [
       "guests": "A friend or two over to record, about twice a week.",
       "weekend": "Plays gigs on Thursday or Friday nights. Does not keep Shabbat."
     },
-    "choice": 1,
-    "choiceWhy": "I'd keep the evening going, then wash up at the end. I'm up late anyway."
+    "playOut": 2,
+    "playOutWhy": "I would be in my room with headphones, making music anyway."
   }
 ];

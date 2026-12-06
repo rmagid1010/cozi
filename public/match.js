@@ -32,19 +32,10 @@ export function kosherCompatible(a, b) {
 export const BASIC_FILTERS = {
   area: (b, p) => b.areas.includes(ANY_AREA) || b.areas.includes(p.area),
   rent: (b, p) => p.rent <= b.maxRent,
-  moveIn: (b, p) => b.moveIn === 'flexible' || Math.abs(monthDiff(b.moveIn, p.moveIn)) <= 1,
+  moveIn: (b, p) => b.moveIn === 'flexible' || Math.abs(monthDiff(b.moveIn, p.moveIn)) <= 2,
   smoking: (b, p) => !b.smokes || p.smokingOk,
   pets: (b, p) => !b.pets || p.petsOk,
   kosher: (b, p) => kosherCompatible(b.kitchen, p.kitchen)
-};
-
-// Ryan's optional deal-breakers. Skipped kosher/Shabbat answers make them no-ops.
-export const DEALBREAKERS = {
-  cleaning: (b, h, p) => p.ryan.dishes <= h.dishes,
-  kosher: (b, h, p) => !b.kitchen || b.kitchen === 'happy' || p.kitchen === b.kitchen,
-  shabbat: (b, h, p) => h.shabbat == null || p.ryan.shabbat === h.shabbat,
-  smoking: (b, h, p) => !p.smokes,
-  pets: (b, h, p) => !p.pets
 };
 
 // Returns the checks a profile fails: ['area', 'db:pets', ...]
@@ -88,7 +79,7 @@ export function loosenText(s) {
   const n = s.count === 1 ? '1 person fits' : s.count + ' people fit';
   const t = {
     area: () => `Try more areas. ${n} if you choose Any area.`,
-    rent: () => `Try a higher rent. ${n} if your maximum is ₪${s.rent.toLocaleString('en-US')}.`,
+    rent: () => `Try a higher budget. ${n} if your budget goes up to ₪${s.rent.toLocaleString('en-US')}.`,
     moveIn: () => `Try a flexible move-in month. ${n} then.`,
     'db:cleaning': () => `Untick the cleaning deal-breaker. ${n} then.`,
     'db:kosher': () => `Untick the kosher deal-breaker. ${n} then.`,
@@ -99,7 +90,18 @@ export function loosenText(s) {
   return t[s.key]();
 }
 
-// ---------- Ryan's idea: compare stated habits ----------
+// ---------- Ryan's idea: a line-up first, fine-tuning later ----------
+// Budget, area and move-in give a long line-up straight away. Everything about
+// how the tester lives is optional fine-tuning that re-ranks it.
+
+export const BUDGETS = [
+  { min: 0, max: 3000, label: 'Up to ₪3,000' },
+  { min: 3000, max: 3500, label: '₪3,000–3,500' },
+  { min: 3500, max: 4000, label: '₪3,500–4,000' },
+  { min: 4000, max: 4500, label: '₪4,000–4,500' },
+  { min: 4500, max: 5000, label: '₪4,500–5,000' },
+  { min: 5000, max: 100000, label: '₪5,000 or more' }
+];
 
 export const LABELS = {
   bedtime: (v) => (v <= 22 ? '22:00 or earlier' : v >= 26 ? '02:00 or later' : String(v % 24).padStart(2, '0') + ':00'),
@@ -115,7 +117,20 @@ function label(key, v) {
   return typeof l === 'function' ? l(v) : l[v];
 }
 
-const DIM_ORDER = ['bedtime', 'quiet', 'guests', 'dishes', 'shabbat', 'kitchen'];
+// Fine-tune answers live with Ryan's idea; filters read them like basics.
+export function withFineTune(basics, habits) {
+  const h = habits || {};
+  return { ...basics, smokes: h.smokes === true, pets: h.pets === true, kitchen: h.kitchen || null };
+}
+
+// Ryan's optional deal-breakers. Unanswered questions make them no-ops.
+export const DEALBREAKERS = {
+  cleaning: (b, h, p) => h.dishes == null || p.ryan.dishes <= h.dishes,
+  kosher: (b, h, p) => !b.kitchen || b.kitchen === 'happy' || p.kitchen === b.kitchen,
+  shabbat: (b, h, p) => h.shabbat == null || p.ryan.shabbat === h.shabbat,
+  smoking: (b, h, p) => !p.smokes,
+  pets: (b, h, p) => !p.pets
+};
 
 function kitchenSim(a, b) {
   if (a === b) return 1;
@@ -123,112 +138,139 @@ function kitchenSim(a, b) {
   return 0; // need vs not is filtered out before scoring
 }
 
-// Similarity 0..1 per dimension. Skipped answers (null) count as a full match,
-// so skipping kosher or Shabbat can never lower a match.
+const HABITS = ['bedtime', 'quiet', 'guests', 'dishes'];
+
+// Similarity 0..1 per dimension.
+// - Budget and move-in always count.
+// - Bedtime, quiet, guests and dishes count once answered.
+// - Shabbat and kitchen count once the tester has fine-tuned; skipped = full
+//   match, so skipping them can never lower a match.
 export function ryanDims(basics, habits, p) {
+  const h = habits || {};
   const r = p.ryan;
   const dims = [];
-  const add = (key, mine, theirs, sim) =>
-    dims.push({ key, mine, theirs, sim, skipped: mine == null });
-  add('bedtime', habits.bedtime, r.bedtime, 1 - Math.min(Math.abs(habits.bedtime - r.bedtime), 3) / 3);
-  add('quiet', habits.quiet, r.quiet, 1 - Math.abs(habits.quiet - r.quiet) / 2);
-  add('guests', habits.guests, r.guests, 1 - Math.abs(habits.guests - r.guests) / 2);
-  add('dishes', habits.dishes, r.dishes, 1 - Math.abs(habits.dishes - r.dishes) / 2);
-  add('shabbat', habits.shabbat, r.shabbat, habits.shabbat == null ? 1 : 1 - Math.abs(habits.shabbat - r.shabbat) / 2);
-  add('kitchen', basics.kitchen, p.kitchen, basics.kitchen == null ? 1 : kitchenSim(basics.kitchen, p.kitchen));
+  const add = (key, mine, theirs, sim, skipped = false) => dims.push({ key, mine, theirs, sim, skipped });
+  add('budget', basics.minRent, p.rent, p.rent >= (basics.minRent || 0) ? 1 : 0.8);
+  if (basics.moveIn === 'flexible') add('moveIn', null, p.moveIn, 1, true);
+  else add('moveIn', basics.moveIn, p.moveIn, [1, 0.75, 0.5][Math.min(Math.abs(monthDiff(basics.moveIn, p.moveIn)), 2)]);
+  if (h.bedtime != null) add('bedtime', h.bedtime, r.bedtime, 1 - Math.min(Math.abs(h.bedtime - r.bedtime), 3) / 3);
+  for (const k of ['quiet', 'guests', 'dishes']) if (h[k] != null) add(k, h[k], r[k], 1 - Math.abs(h[k] - r[k]) / 2);
+  if (habits) {
+    add('shabbat', h.shabbat, r.shabbat, h.shabbat == null ? 1 : 1 - Math.abs(h.shabbat - r.shabbat) / 2, h.shabbat == null);
+    add('kitchen', h.kitchen, p.kitchen, h.kitchen == null ? 1 : kitchenSim(h.kitchen, p.kitchen), h.kitchen == null);
+  }
   return dims;
 }
 
-function sameText(d, name) {
-  const v = label(d.key, d.mine);
+// Short tags for the line-up ("Match: budget, quiet nights").
+function tag(d) {
   return {
-    bedtime: `You both go to bed around ${v}.`,
-    quiet: `You both want home to be ${v}.`,
-    guests: `You both have friends over ${v}.`,
-    dishes: `You both do the dishes ${v}.`,
-    shabbat: `Shabbat at home: ${v} for both of you.`,
-    kitchen: `Kitchen: you both ${v === 'needs kosher' ? 'need kosher' : v === 'prefers not kosher' ? 'prefer not kosher' : 'are happy to keep kosher'}.`
+    budget: 'budget',
+    moveIn: 'move-in date',
+    bedtime: 'bedtime',
+    quiet: ['quiet nights', 'a mix of quiet and social', 'a lively home'][d.mine],
+    guests: ['few guests', 'some guests', 'lots of guests'][d.mine],
+    dishes: 'cleaning',
+    shabbat: 'Shabbat',
+    kitchen: 'kitchen'
   }[d.key];
 }
+const TALK = { budget: 'budget', moveIn: 'move-in date', bedtime: 'bedtime', quiet: 'noise at home', guests: 'guests', dishes: 'cleaning', shabbat: 'Shabbat', kitchen: 'kitchen' };
 
 // Phrases for "you ..." and "<name> ..." so sentences read naturally.
 const YOU = {
-  shabbat: ['observe it', 'partly observe it', 'don\u2019t observe it'],
+  shabbat: ['observe it', 'partly observe it', 'don’t observe it'],
   kitchen: { need: 'need kosher', happy: 'are happy to keep kosher', not: 'prefer not kosher' },
   dishes: ['do them right away', 'do them the same day', 'do them when they pile up']
 };
 const THEY = {
-  shabbat: ['observes it', 'partly observes it', 'doesn\u2019t observe it'],
+  shabbat: ['observes it', 'partly observes it', 'doesn’t observe it'],
   kitchen: { need: 'needs kosher', happy: 'is happy to keep kosher', not: 'prefers not kosher' },
   dishes: ['right away', 'the same day', 'when they pile up']
 };
 const TOPIC = { bedtime: 'bedtime', quiet: 'home life', guests: 'friends over', dishes: 'dishes', shabbat: 'Shabbat at home', kitchen: 'kitchen' };
 
-function pair(d, name) {
+export function diffText(d, name) {
   const a = YOU[d.key] ? YOU[d.key][d.mine] : label(d.key, d.mine);
   const b = THEY[d.key] ? THEY[d.key][d.theirs] : label(d.key, d.theirs);
-  if (d.key === 'quiet') return `you want ${a}, ${name} wants ${b}`;
-  return `you ${a}, ${name} ${b}`;
-}
-
-export function diffText(d, name) {
   const t = TOPIC[d.key];
-  return `${t[0].toUpperCase() + t.slice(1)}: ${pair(d, name)}.`;
-}
-
-function closestText(d, name) {
-  return `Closest on ${TOPIC[d.key]}: ${pair(d, name)}.`;
+  const body = d.key === 'quiet' ? `you want ${a}, ${name} wants ${b}` : `you ${a}, ${name} ${b}`;
+  return `${t[0].toUpperCase() + t.slice(1)}: ${body}.`;
 }
 
 const ASK = {
+  budget: 'What do the bills come to each month?',
+  moveIn: 'When exactly is the room free?',
   bedtime: 'What time does the flat get quiet on weeknights?',
   quiet: 'What does a normal evening at home sound like?',
   guests: 'How often do friends come over, and until when?',
   dishes: 'How long do dishes stay in the sink?',
   shabbat: 'What happens at home on Shabbat?',
-  kitchen: 'How do you want to run the kitchen: kosher, shared pots, shared food?'
+  kitchen: 'How do you want to run the kitchen: kosher, shared pots, shared food?',
+  pet: (p) => `How does the ${p.pet || 'pet'} fit into the flat?`,
+  smoking: () => 'Where do you smoke, and does it reach the shared rooms?'
 };
 const ASK_FALLBACK = ['How do you split cleaning and bills?', 'What annoyed you about past flatmates?', 'What does a normal weekend look like?'];
 
-// Most different first; ties keep DIM_ORDER. Skipped answers are never "different".
-function byDifference(dims) {
-  return dims
-    .filter((d) => !d.skipped)
-    .map((d, i) => ({ d, i }))
-    .sort((x, y) => x.d.sim - y.d.sim || x.i - y.i)
-    .map((x) => x.d);
+// What stands out about a person on their own, before any comparison.
+// Used for "Talk about" until the tester has fine-tuned.
+export function distinctive(p) {
+  const r = p.ryan;
+  const out = [];
+  if (p.pets) out.push({ talk: 'the ' + (p.pet || 'pet'), ask: ASK.pet(p) });
+  if (p.smokes) out.push({ talk: 'smoking', ask: ASK.smoking() });
+  if (r.guests === 2) out.push({ talk: 'guests', ask: ASK.guests });
+  if (r.quiet === 2) out.push({ talk: 'noise at home', ask: ASK.quiet });
+  if (r.dishes === 2) out.push({ talk: 'cleaning', ask: ASK.dishes });
+  if (r.bedtime >= 25) out.push({ talk: 'late nights', ask: ASK.bedtime });
+  if (r.bedtime <= 22) out.push({ talk: 'early nights', ask: ASK.bedtime });
+  if (r.quiet === 0) out.push({ talk: 'quiet hours', ask: ASK.quiet });
+  if (r.dishes === 0) out.push({ talk: 'tidiness', ask: ASK.dishes });
+  if (r.shabbat === 0) out.push({ talk: 'Shabbat', ask: ASK.shabbat });
+  if (p.kitchen === 'need') out.push({ talk: 'the kosher kitchen', ask: ASK.kitchen });
+  out.push({ talk: 'guests', ask: ASK.guests });
+  return out;
 }
+
+const ORDER = ['bedtime', 'quiet', 'guests', 'dishes', 'shabbat', 'kitchen', 'budget', 'moveIn'];
 
 export function ryanMatch(basics, habits, p) {
   const dims = ryanDims(basics, habits, p);
   const pct = Math.round((100 * dims.reduce((s, d) => s + d.sim, 0)) / dims.length);
-  const answered = byDifference(dims);
-  const top = answered[answered.length - 1].sim;
-  const best = answered.find((d) => d.sim === top); // first in DIM_ORDER among the closest
-  const worst = answered[0];
-  const matchOn = best.sim === 1 ? sameText(best, p.name) : closestText(best, p.name);
-  const talk = worst.sim === 1 ? 'Nothing big. Ask how they split chores.' : diffText(worst, p.name);
-  const asks = answered.filter((d) => d.sim < 1).map((d) => ASK[d.key]);
-  for (const f of ASK_FALLBACK) if (asks.length < 3) asks.push(f);
-  return { profile: p, pct, dims, matchOn, talk, asks: asks.slice(0, 3) };
+  const shown = dims.filter((d) => !d.skipped).sort((x, y) => ORDER.indexOf(x.key) - ORDER.indexOf(y.key));
+  const same = shown.filter((d) => d.sim === 1);
+  const tags = (same.length ? same : [...shown].sort((x, y) => y.sim - x.sim)).slice(0, 2).map(tag);
+  if (tags.length < 2 && !basics.areas.includes(ANY_AREA)) tags.push('area');
+  const matchOn = 'Match: ' + (tags.length ? tags.join(', ') : 'budget and area');
+  const habitDiffs = shown.filter((d) => d.sim < 1 && !['budget', 'moveIn'].includes(d.key)).sort((x, y) => x.sim - y.sim);
+  const own = distinctive(p);
+  const talk = 'Talk about: ' + (habitDiffs.length ? TALK[habitDiffs[0].key] : own[0].talk);
+  const asks = [];
+  for (const q of [...habitDiffs.map((d) => ASK[d.key]), ...own.map((o) => o.ask), ...ASK_FALLBACK]) {
+    if (asks.length < 3 && !asks.includes(q)) asks.push(q);
+  }
+  return { profile: p, pct, dims, matchOn, talk, asks };
 }
 
 export function rankRyan(basics, habits, dealbreakers, profiles) {
-  const passed = filterProfiles(basics, profiles, habits, dealbreakers);
+  const b = withFineTune(basics, habits);
+  const h = habits || {};
+  const passed = filterProfiles(b, profiles, h, dealbreakers);
   const matches = passed
-    .map((p) => ryanMatch(basics, habits, p))
-    .sort((a, b) => b.pct - a.pct || a.profile.id.localeCompare(b.profile.id));
-  const loosen = matches.length ? null : suggestLoosen(basics, profiles, habits, dealbreakers);
+    .map((p) => ryanMatch(b, habits, p))
+    .sort((x, y) => y.pct - x.pct || x.profile.rent - y.profile.rent || x.profile.id.localeCompare(y.profile.id));
+  const loosen = matches.length ? null : suggestLoosen(b, profiles, h, dealbreakers);
   return { matches, loosen, message: matches.length ? '' : loosenText(loosen) };
 }
 
-// Which parts of a day differ from the tester. Keys are the day sections.
+// Which parts of a day differ from the tester. Only answered questions are marked.
 export function dayDifferences(basics, habits, p) {
+  const h = habits || {};
   const dims = Object.fromEntries(ryanDims(basics, habits, p).map((d) => [d.key, d]));
   const out = { morning: [], evening: [], night: [], kitchen: [], guests: [], weekend: [] };
   const differs = (k) => dims[k] && !dims[k].skipped && dims[k].mine !== dims[k].theirs;
-  if (p.smokes && !basics.smokes) out.morning.push(`${p.name} smokes at home, you don't.`);
-  if (p.pets && !basics.pets) out.morning.push(`${p.name} has a pet, you don't.`);
+  if (p.smokes && h.smokes === false) out.morning.push(`${p.name} smokes at home, you don’t.`);
+  if (p.pets && h.pets === false) out.morning.push(`${p.name} has a ${p.pet || 'pet'}, you don’t.`);
   if (differs('quiet')) out.evening.push(diffText(dims.quiet, p.name));
   if (differs('bedtime')) out.night.push(diffText(dims.bedtime, p.name));
   if (differs('dishes')) out.kitchen.push(diffText(dims.dishes, p.name));

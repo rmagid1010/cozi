@@ -4,7 +4,7 @@ One small website with two prototypes that test one question:
 
 > How might we help young adults looking for roommates in Tel Aviv see how a potential roommate really lives day to day, before they move in?
 
-- **Ryan's idea**: read a day in a potential roommate's life and compare choices.
+- **Ryan's idea**: three basics (budget, area, move-in), then a line-up of everyone who fits. Pick someone, read a day in their life, fine-tune the ranking if you want, then play out a situation together.
 - **Oz's idea**: swipe through home scenes to find what bothers you, then match on those thresholds.
 
 All profiles are fictional and built into the app. There is no server code, no database and no secrets: the whole site is static files.
@@ -13,12 +13,12 @@ All profiles are fictional and built into the app. There is no server code, no d
 
 Edit `public/profiles.js`, then push. Each person has:
 
-- `area` (one of the areas in `match.js`), `rent` (₪ for the room), `moveIn` (`YYYY-MM`, matched within one month of the tester's month).
-- `smokes`, `smokingOk` (OK living with a smoker), `pets`, `petsOk`, `kitchen` (`need`, `happy`, `not`).
+- `area` (one of the areas in `match.js`), `rent` (₪ for the room), `moveIn` (`YYYY-MM`, matched within two months of the tester's month).
+- `smokes`, `smokingOk` (OK living with a smoker), `pets`, `pet` (`cat` or `dog`), `petsOk`, `kitchen` (`need`, `happy`, `not`).
 - `ryan`: stated habits. `bedtime` 22-26 (22 = 22:00 or earlier, 24 = 00:00, 26 = 02:00 or later); `quiet`, `guests`, `dishes`, `shabbat` on 0-2 (see the comment at the top of the file).
 - `oz`: the first scene level (1-8) that bothers them per topic, or 9 for never.
 - `day`: short text for Morning, Evening, Night, Kitchen, Guests, Weekend. Write behaviour ("Washes dishes the next morning"), not labels ("Messy").
-- `choice` (0, 1 or 2, the options are in `app.js` as `CHOICES`) and `choiceWhy`.
+- `playOut` (0 ask for quiet, 1 join for a bit, 2 wear headphones; the text is in `app.js` as `PLAY_OUT`) and `playOutWhy`.
 
 Keep `oz` thresholds and `day` text in line with `ryan` habits; `npm test` checks the main ones. Move-in months are fixed dates, so update them if the test runs past spring 2027.
 

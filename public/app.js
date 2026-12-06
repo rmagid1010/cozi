@@ -6,18 +6,14 @@ import { SCENES, sceneSVG, sceneCaption } from './scenes.js';
 import { PROFILES } from './profiles.js';
 import { toCSV, firstIdeaFor } from './csv.js';
 
-const KEY = 'cozi-test-v1';
+const KEY = 'cozi-test-v2';
 const app = document.getElementById('app');
 const IDEA_NAME = { ryan: 'Ryan’s idea', oz: 'Oz’s idea' };
 const OTHER = { ryan: 'oz', oz: 'ryan' };
 
-// The scenario in Ryan's idea. Profiles store their choice as 0, 1 or 2.
-const SCENARIO = 'It’s Tuesday, 23:00. Friends are still over in the living room, and the sink is full of dirty dishes.';
-const CHOICES = [
-  'Wrap up the evening, and wash the dishes before bed.',
-  'Let the evening go on, and wash the dishes before bed.',
-  'Let the evening go on. The dishes can wait until tomorrow or later.'
-];
+// "Play it out" in Ryan's idea. Profiles store their answer as playOut 0, 1 or 2.
+const PLAY_SCENE = 'Tuesday, 23:00. Your flatmate\u2019s friends are still over, and it\u2019s getting loud.';
+const PLAY_OUT = ['Ask for quiet', 'Join for a bit', 'Wear headphones'];
 
 const TOPIC_CHAT = {
   cleanliness: 'dishes and mess in the kitchen',
@@ -46,10 +42,10 @@ function loadState() {
 
 function freshState(code, first) {
   return {
-    v: 1, sid: uid(), code, idea: first, assigned: first, firstSeen: null,
+    v: 2, sid: uid(), code, idea: first, assigned: first, firstSeen: null,
     consent: false, basics: null, editBasics: false,
     timer: null, times: {},
-    ryan: { step: 'habits' },
+    ryan: { step: 'lineup', viewed: [] },
     oz: { step: 'swipe' },
     final: null,
     records: []
@@ -209,27 +205,21 @@ ${form('start', `
 
 SCREENS.basics = () => {
   const b = S.basics || {};
-  const editing = S.editBasics;
   return `
-<h1>About you</h1>
-<p>Asked once, used in both ideas.</p>
+<h1>Your basics</h1>
+<p>Three answers to start. Used in both ideas.</p>
 ${form('basics', `
-<label class="field" for="age">Age</label>
-<input id="age" name="age" type="number" inputmode="numeric" min="21" max="28" value="${b.age || ''}">
-<p></p>
-<label class="field" for="rent">Maximum monthly rent for your room (₪)</label>
-<input id="rent" name="maxRent" type="number" inputmode="numeric" min="500" step="100" placeholder="e.g. 3500" value="${b.maxRent || ''}">
-<p></p>
-${checks('areas', 'Areas (choose any)', M.AREAS.map((a) => [a, a]), b.areas || [])}
-<label class="field" for="moveIn">Move-in month</label>
-<select id="moveIn" name="moveIn"><option value="">Choose…</option>${moveInOptions()
-    .map(([v, l]) => `<option value="${v}"${b.moveIn === v ? ' selected' : ''}>${l}</option>`)
+<label class="field" for="budget">Budget for your room, per month</label>
+<select id="budget" name="budget"><option value="">Choose\u2026</option>${M.BUDGETS
+    .map((x, i) => `<option value="${i}"${b.budget === i ? ' selected' : ''}>${x.label}</option>`)
     .join('')}</select>
 <p></p>
-${radios('smokes', 'Do you smoke at home?', [['yes', 'Yes'], ['no', 'No']], b.smokes == null ? '' : b.smokes ? 'yes' : 'no')}
-${radios('pets', 'Will you bring a pet?', [['yes', 'Yes'], ['no', 'No']], b.pets == null ? '' : b.pets ? 'yes' : 'no')}
-${radios('kitchen', 'Kitchen (you can skip this)', [['need', 'I need kosher'], ['happy', 'I’m happy to keep kosher'], ['not', 'I prefer not kosher'], ['skip', 'Skip']], b.kitchen === undefined ? '' : b.kitchen || 'skip')}`,
-    editing ? 'Save' : 'Next')}`;
+${checks('areas', 'Area (choose any)', M.AREAS.map((a) => [a, a]), b.areas || [])}
+<label class="field" for="moveIn">Move-in date</label>
+<select id="moveIn" name="moveIn"><option value="">Choose\u2026</option>${moveInOptions()
+    .map(([v, l]) => `<option value="${v}"${b.moveIn === v ? ' selected' : ''}>${l}</option>`)
+    .join('')}</select>`,
+    S.editBasics ? 'Save' : 'See my matches')}`;
 };
 
 // ----- Ryan's idea -----
@@ -242,19 +232,6 @@ const DB_OPTS = [
   ['pets', 'Pets: only people without pets']
 ];
 
-SCREENS.ryan_habits = () => {
-  const h = S.ryan.habits || {};
-  return `
-<h1>How you live</h1>
-${form('habits', `
-${radios('bedtime', 'Weeknight bedtime', BEDTIMES, h.bedtime)}
-${radios('quiet', 'At home you want it…', [[0, 'Quiet'], [1, 'A mix'], [2, 'Lively']], h.quiet)}
-${radios('guests', 'Friends over', [[0, 'Rarely'], [1, 'Sometimes'], [2, 'Often']], h.guests)}
-${radios('dishes', 'You do the dishes…', [[0, 'Right away'], [1, 'The same day'], [2, 'When they pile up']], h.dishes)}
-${radios('shabbat', 'Shabbat at home (you can skip this)', [[0, 'Observed'], [1, 'Partly observed'], [2, 'Not observed'], ['skip', 'Skip']], h.shabbat === undefined ? '' : h.shabbat == null ? 'skip' : h.shabbat)}
-${checks('db', 'Deal-breakers (optional)', DB_OPTS, S.ryan.dealbreakers || [])}`, 'See my matches')}`;
-};
-
 function noMatchesHTML(res, idea) {
   const fix = res.loosen
     ? `<button class="main" type="button" data-act="loosen" data-idea="${idea}">Do that</button>`
@@ -264,9 +241,10 @@ function noMatchesHTML(res, idea) {
 <p>${esc(res.message)}</p>
 ${fix}
 <button class="${fix ? 'secondary' : 'main'}" type="button" data-act="editBasics">Change my basics</button>
-${idea === 'ryan' ? '<button class="secondary" type="button" data-act="ryanHabits">Change how you live</button>' : ''}`;
+${idea === 'ryan' ? '<button class="secondary" type="button" data-act="ryanTune">Change my fine-tuning</button>' : ''}`;
 }
 
+// Oz's list
 function matchListHTML(matches, line1, line2) {
   return `<ol class="matches">${matches
     .slice(0, 5)
@@ -277,16 +255,31 @@ function matchListHTML(matches, line1, line2) {
 function ryanRank() {
   return M.rankRyan(S.basics, S.ryan.habits, S.ryan.dealbreakers, PROFILES);
 }
+function ryanBasics() {
+  return M.withFineTune(S.basics, S.ryan.habits);
+}
 
-SCREENS.ryan_matches = () => {
+SCREENS.ryan_lineup = () => {
   const res = ryanRank();
   if (!res.matches.length) return noMatchesHTML(res, 'ryan');
-  const top = res.matches[0].profile;
+  const ids = res.matches.map((m) => m.profile.id);
+  const pick = ids[0]; // the best match is highlighted, as in the design
+  const rated = S.ryan.rated || {};
+  const name = esc(byId(pick).name);
+  const nameSpan = `<span class="pick-name">${name}</span>`;
+  const n = res.matches.length;
   return `
-<h1>Your matches</h1>
-<p>Best first. All fictional.</p>
-${matchListHTML(res.matches, 'matchOn', 'talk')}
-${form('ryanMatches', rating('picture', `Your top match is ${esc(top.name)}. How well can you picture living with ${esc(top.name)}?`), `See a day with ${esc(top.name)}`)}`;
+<h1>Your line-up</h1>
+<p>${n === 1 ? '1 person fits' : n + ' people fit'} your budget, area and move-in date. Best first. All fictional.</p>
+<p>${S.ryan.habits ? 'Ranked with your fine-tuning.' : 'You can fine-tune the ranking later.'}</p>
+${form('lineup', `
+<fieldset><legend>Choose someone</legend>${res.matches
+    .map((m) => {
+      const p = m.profile;
+      return `<label class="opt"><input type="radio" name="pick" value="${p.id}" data-name="${esc(p.name)}"${p.id === pick ? ' checked' : ''}> <span><strong>${esc(p.name)} · ${m.pct}%</strong><br>${esc(m.matchOn)}<br>${esc(m.talk)}<br>${esc(p.area)} · ${rent(p.rent)} · from ${M.formatMonth(p.moveIn)}</span></label>`;
+    })
+    .join('')}</fieldset>
+<div id="pick-rating"${rated[pick] ? ' hidden' : ''}>${rating('picture', `Before you look: how well can you picture living with ${nameSpan}?`)}</div>`, `See ${nameSpan}’s day`)}`;
 };
 
 const DAY = [['morning', 'Morning'], ['evening', 'Evening'], ['night', 'Night'], ['kitchen', 'Kitchen and cleaning'], ['guests', 'Guests'], ['weekend', 'Weekend']];
@@ -297,36 +290,58 @@ function profileLine(p) {
 
 SCREENS.ryan_day = () => {
   const p = byId(S.ryan.top);
-  const diffs = M.dayDifferences(S.basics, S.ryan.habits, p);
+  const diffs = M.dayDifferences(ryanBasics(), S.ryan.habits, p);
   return `
 <h1>A day with ${esc(p.name)}</h1>
 <p>${profileLine(p)}</p>
 ${DAY.map(([k, t]) => `<h2>${t}</h2><p>${esc(p.day[k])}</p>${diffs[k].map((d) => `<p class="differs">Differs from you: ${esc(d)}</p>`).join('')}`).join('')}
-<button class="main" type="button" data-act="ryanDayDone">Next</button>`;
+<button class="main" type="button" data-act="ryanPair">Pair with ${esc(p.name)}</button>
+<button class="secondary" type="button" data-act="ryanTune">Fine-tune your ranking</button>
+<button class="secondary" type="button" data-act="ryanLineup">Back to the line-up</button>`;
 };
 
-SCREENS.ryan_choice = () => {
+SCREENS.ryan_tune = () => {
+  const h = S.ryan.habits || {};
+  const yn = (v) => (v == null ? '' : v ? 'yes' : 'no');
+  return `
+<h1>Fine-tune your ranking</h1>
+<p>All optional. Answer what matters to you.</p>
+${form('tune', `
+${radios('bedtime', 'Weeknight bedtime', BEDTIMES, h.bedtime)}
+${radios('quiet', 'At home you want it…', [[0, 'Quiet'], [1, 'A mix'], [2, 'Lively']], h.quiet)}
+${radios('guests', 'Friends over', [[0, 'Rarely'], [1, 'Sometimes'], [2, 'Often']], h.guests)}
+${radios('dishes', 'You do the dishes…', [[0, 'Right away'], [1, 'The same day'], [2, 'When they pile up']], h.dishes)}
+${radios('smokes', 'Do you smoke at home?', [['yes', 'Yes'], ['no', 'No']], yn(h.smokes))}
+${radios('pets', 'Will you bring a pet?', [['yes', 'Yes'], ['no', 'No']], yn(h.pets))}
+${radios('kitchen', 'Kitchen', [['need', 'I need kosher'], ['happy', 'I’m happy to keep kosher'], ['not', 'I prefer not kosher'], ['skip', 'Rather not say']], h.kitchen === undefined ? '' : h.kitchen || 'skip')}
+${radios('shabbat', 'Shabbat at home', [[0, 'Observed'], [1, 'Partly observed'], [2, 'Not observed'], ['skip', 'Rather not say']], h.shabbat === undefined ? '' : h.shabbat == null ? 'skip' : h.shabbat)}
+${checks('db', 'Deal-breakers', DB_OPTS, S.ryan.dealbreakers || [])}`, 'Update my line-up')}
+<button class="secondary" type="button" data-act="editBasics">Change budget, area or move-in</button>`;
+};
+
+SCREENS.ryan_play = () => {
   const p = byId(S.ryan.top);
-  if (S.ryan.choice != null) {
-    const same = S.ryan.choice === p.choice;
+  if (S.ryan.play != null) {
+    const same = S.ryan.play === p.playOut;
     return `
-<h1>${esc(p.name)}’s choice</h1>
-<p>${SCENARIO}</p>
-<h2>You</h2><p>${CHOICES[S.ryan.choice]}</p>
-<h2>${esc(p.name)}</h2><p>${CHOICES[p.choice]}</p>
-<p>“${esc(p.choiceWhy)}”</p>
+<h1>Play it out</h1>
+<p>${PLAY_SCENE}</p>
+<h2>You</h2><p>${PLAY_OUT[S.ryan.play]}</p>
+<h2>${esc(p.name)}</h2><p>${PLAY_OUT[p.playOut]}</p>
+<p>“${esc(p.playOutWhy)}”</p>
 <p><strong>${same ? 'Same as you.' : 'Different from you.'}</strong></p>
-<button class="main" type="button" data-act="ryanChoiceDone">Next</button>`;
+<button class="main" type="button" data-act="ryanPlayDone">Next</button>`;
   }
   return `
-<h1>What would you do?</h1>
-<p>${SCENARIO}</p>
-${form('ryanChoice', radios('choice', 'Pick one', CHOICES.map((c, i) => [i, c])), `See what ${esc(p.name)} would do`)}`;
+<h1>Play it out</h1>
+<p>Digital meet with ${esc(p.name)}. You both answer the same question. Answers show once you both answer.</p>
+<p>${PLAY_SCENE}</p>
+${form('play', radios('play', 'What do you do?', PLAY_OUT.map((c, i) => [i, c])), 'Answer')}`;
 };
 
 SCREENS.ryan_meet = () => {
   const p = byId(S.ryan.top);
-  const m = M.ryanMatch(S.basics, S.ryan.habits, p);
+  const m = M.ryanMatch(ryanBasics(), S.ryan.habits, p);
   return `
 <h1>Would you meet ${esc(p.name)}?</h1>
 <p>Three things to ask face to face:</p>
@@ -482,31 +497,24 @@ SUBMIT.start = (fd, f) => {
 };
 
 SUBMIT.basics = (fd, f) => {
-  const age = Number(fd.get('age'));
-  const maxRent = Number(fd.get('maxRent'));
+  const budget = val(fd, 'budget');
   let areas = fd.getAll('areas').map(String);
   const moveIn = val(fd, 'moveIn');
-  const smokes = val(fd, 'smokes');
-  const pets = val(fd, 'pets');
-  const kitchen = val(fd, 'kitchen');
   const missing = [];
-  if (!(age >= 21 && age <= 28)) missing.push('age (21–28)');
-  if (!(maxRent >= 500)) missing.push('maximum rent');
+  if (budget == null) missing.push('budget');
   if (!areas.length) missing.push('at least one area');
-  if (!moveIn) missing.push('move-in month');
-  if (!smokes) missing.push('smoking');
-  if (!pets) missing.push('pets');
+  if (!moveIn) missing.push('move-in date');
   if (missing.length) return fail(f, 'Please add: ' + missing.join(', ') + '.');
   if (areas.includes(M.ANY_AREA)) areas = [M.ANY_AREA];
   const wasEditing = S.editBasics;
-  S.basics = { age, maxRent, areas, moveIn, smokes: smokes === 'yes', pets: pets === 'yes', kitchen: !kitchen || kitchen === 'skip' ? null : kitchen };
+  const band = M.BUDGETS[Number(budget)];
+  S.basics = { budget: Number(budget), minRent: band.min, maxRent: band.max, areas, moveIn };
   S.editBasics = false;
   if (!S.firstSeen) S.firstSeen = S.idea;
   const b = S.basics;
   save('shared', wasEditing ? 'basics_edit' : 'basics', {
     eligible: 'yes', consent: 'yes', assigned_first: S.assigned,
-    age: b.age, max_rent: b.maxRent, areas: b.areas.join('|'), move_in: b.moveIn,
-    smokes: b.smokes ? 'yes' : 'no', pets: b.pets ? 'yes' : 'no', kitchen: b.kitchen || 'skipped',
+    budget: band.label, min_rent: b.minRent, max_rent: b.maxRent, areas: b.areas.join('|'), move_in: b.moveIn,
     screen_width: window.innerWidth,
     time_start_ms: wasEditing ? undefined : stepMs('shared:start'),
     time_ms: stepMs('shared:basics')
@@ -514,24 +522,62 @@ SUBMIT.basics = (fd, f) => {
   render();
 };
 
-SUBMIT.habits = (fd, f) => {
-  const need = { bedtime: 'bedtime', quiet: 'quiet or lively', guests: 'friends over', dishes: 'dishes' };
-  const missing = Object.keys(need).filter((k) => val(fd, k) == null).map((k) => need[k]);
-  if (missing.length) return fail(f, 'Please answer: ' + missing.join(', ') + '.');
-  const sh = val(fd, 'shabbat');
+SUBMIT.tune = (fd) => {
+  const num = (k) => { const v = val(fd, k); return v == null || v === 'skip' ? null : Number(v); };
+  const yn = (k) => { const v = val(fd, k); return v == null ? null : v === 'yes'; };
+  const kitchen = val(fd, 'kitchen');
   S.ryan.habits = {
-    bedtime: Number(fd.get('bedtime')), quiet: Number(fd.get('quiet')), guests: Number(fd.get('guests')),
-    dishes: Number(fd.get('dishes')), shabbat: sh == null || sh === 'skip' ? null : Number(sh)
+    bedtime: num('bedtime'), quiet: num('quiet'), guests: num('guests'), dishes: num('dishes'),
+    shabbat: num('shabbat'), smokes: yn('smokes'), pets: yn('pets'),
+    kitchen: kitchen == null || kitchen === 'skip' ? null : kitchen
   };
   S.ryan.dealbreakers = fd.getAll('db').map(String);
   const h = S.ryan.habits;
-  save('ryan', 'habits', {
-    bedtime: h.bedtime, quiet: h.quiet, guests: h.guests, dishes: h.dishes,
-    shabbat: h.shabbat == null ? 'skipped' : h.shabbat,
+  const show = (v) => (v == null ? 'skipped' : typeof v === 'boolean' ? (v ? 'yes' : 'no') : v);
+  save('ryan', 'fine_tune', {
+    bedtime: show(h.bedtime), quiet: show(h.quiet), guests: show(h.guests), dishes: show(h.dishes),
+    shabbat: show(h.shabbat), smokes: show(h.smokes), pets: show(h.pets), kitchen: show(h.kitchen),
     dealbreakers: S.ryan.dealbreakers.join('|'),
-    time_ms: stepMs('ryan:habits')
+    time_ms: stepMs('ryan:tune')
   });
-  go('ryan', 'matches');
+  go('ryan', 'lineup');
+};
+
+SUBMIT.lineup = (fd, f) => {
+  const pick = val(fd, 'pick');
+  const picture = val(fd, 'picture');
+  if (!pick) return fail(f, 'Please choose someone.');
+  S.ryan.rated = S.ryan.rated || {};
+  const first = !S.ryan.rated[pick]; // the start rating is asked once per person, before their day
+  if (first && !picture) return fail(f, 'Please choose 1 to 5.');
+  const res = ryanRank();
+  const i = res.matches.findIndex((m) => m.profile.id === pick);
+  if (first) S.ryan.rated[pick] = picture;
+  S.ryan.top = pick;
+  if (!S.ryan.viewed.includes(pick)) S.ryan.viewed.push(pick);
+  save('ryan', 'lineup', {
+    match_count: res.matches.length,
+    match_list: res.matches.map((m) => m.profile.id + ':' + m.pct).join('|'),
+    fine_tuned: S.ryan.habits ? 'yes' : 'no',
+    picked_id: pick, picked_name: byId(pick).name, picked_rank: i + 1, picked_pct: res.matches[i].pct,
+    picture_start: first ? picture : undefined,
+    picture_start_about: first ? pick : undefined,
+    time_ms: stepMs('ryan:lineup')
+  });
+  go('ryan', 'day');
+};
+
+SUBMIT.play = (fd, f) => {
+  const c = val(fd, 'play');
+  if (c == null) return fail(f, 'Please pick one.');
+  S.ryan.play = Number(c);
+  const p = byId(S.ryan.top);
+  save('ryan', 'play', {
+    play_with: p.id, play_you: PLAY_OUT[S.ryan.play], play_them: PLAY_OUT[p.playOut],
+    play_same: S.ryan.play === p.playOut ? 'yes' : 'no',
+    time_ms: stepMs('ryan:play')
+  });
+  render();
 };
 
 function saveMatches(idea, res, picture) {
@@ -547,30 +593,11 @@ function saveMatches(idea, res, picture) {
   });
 }
 
-SUBMIT.ryanMatches = (fd, f) => {
-  const picture = val(fd, 'picture');
-  if (!picture) return fail(f, 'Please choose 1 to 5.');
-  saveMatches('ryan', ryanRank(), picture);
-  go('ryan', 'day');
-};
-
-SUBMIT.ryanChoice = (fd, f) => {
-  const c = val(fd, 'choice');
-  if (c == null) return fail(f, 'Please pick one.');
-  S.ryan.choice = Number(c);
-  const p = byId(S.ryan.top);
-  save('ryan', 'choice', {
-    choice_you: S.ryan.choice, choice_them: p.choice, choice_same: S.ryan.choice === p.choice ? 'yes' : 'no',
-    time_ms: stepMs('ryan:choice')
-  });
-  render();
-};
-
 SUBMIT.ryanMeet = (fd, f) => {
   const meet = val(fd, 'meet');
   if (!meet) return fail(f, 'Please choose Yes, Maybe or No.');
-  const m = M.ryanMatch(S.basics, S.ryan.habits, byId(S.ryan.top));
-  save('ryan', 'meet', { meet, asks: m.asks.join(' | '), time_ms: stepMs('ryan:meet') });
+  const m = M.ryanMatch(ryanBasics(), S.ryan.habits, byId(S.ryan.top));
+  save('ryan', 'meet', { meet, meet_with: S.ryan.top, asks: m.asks.join(' | '), time_ms: stepMs('ryan:meet') });
   go('ryan', 'feedback');
 };
 
@@ -650,25 +677,30 @@ ACT.loosen = (el) => {
   const s = res.loosen;
   if (!s) return;
   if (s.key === 'area') S.basics.areas = [M.ANY_AREA];
-  else if (s.key === 'rent') S.basics.maxRent = s.rent;
+  else if (s.key === 'rent') {
+    const i = M.BUDGETS.findIndex((x) => x.max >= s.rent);
+    Object.assign(S.basics, { budget: i, minRent: Math.min(S.basics.minRent, M.BUDGETS[i].min), maxRent: M.BUDGETS[i].max });
+  }
   else if (s.key === 'moveIn') S.basics.moveIn = 'flexible';
   else if (s.key.startsWith('db:')) S.ryan.dealbreakers = S.ryan.dealbreakers.filter((d) => d !== s.key.slice(3));
   save(idea, 'loosen', { filter: s.key, value: s.key === 'rent' ? s.rent : '' });
   render();
 };
 ACT.editBasics = () => { S.editBasics = true; render(); };
-ACT.ryanHabits = () => go('ryan', 'habits');
+ACT.ryanTune = () => go('ryan', 'tune');
+ACT.ryanLineup = () => go('ryan', 'lineup');
 
-ACT.ryanDayDone = () => {
+ACT.ryanPair = () => {
   const p = byId(S.ryan.top);
-  const diffs = M.dayDifferences(S.basics, S.ryan.habits, p);
+  const diffs = M.dayDifferences(ryanBasics(), S.ryan.habits, p);
   save('ryan', 'day', {
+    paired_with: p.id, days_viewed: S.ryan.viewed.join('|'),
     differences_shown: Object.values(diffs).flat().length,
     time_ms: stepMs('ryan:day')
   });
-  go('ryan', 'choice');
+  go('ryan', 'play');
 };
-ACT.ryanChoiceDone = () => go('ryan', 'meet');
+ACT.ryanPlayDone = () => go('ryan', 'meet');
 ACT.ozCompareDone = () => {
   save('oz', 'compare', { time_ms: stepMs('oz:compare') });
   go('oz', 'chat');
@@ -695,6 +727,15 @@ app.addEventListener('submit', (e) => {
   const f = e.target;
   const fn = SUBMIT[f.dataset.form];
   if (fn) fn(new FormData(f), f);
+});
+app.addEventListener('change', (e) => {
+  if (e.target.name !== 'pick') return;
+  for (const el of app.querySelectorAll('.pick-name')) el.textContent = e.target.dataset.name;
+  const box = document.getElementById('pick-rating');
+  if (box) {
+    box.hidden = Boolean((S.ryan.rated || {})[e.target.value]);
+    for (const r of box.querySelectorAll('input')) r.checked = false;
+  }
 });
 app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
@@ -729,7 +770,7 @@ function init() {
   const code = (q.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32) || 'NONE';
   const ideaParam = q.get('idea');
   const stored = loadState();
-  if (stored && stored.v === 1 && Array.isArray(stored.records) && (!q.get('code') || stored.code === code)) {
+  if (stored && stored.v === 2 && Array.isArray(stored.records) && (!q.get('code') || stored.code === code)) {
     S = stored;
   } else {
     const first = ideaParam === 'ryan' || ideaParam === 'oz' ? ideaParam : firstIdeaFor(code);

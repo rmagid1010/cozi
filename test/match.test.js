@@ -4,7 +4,7 @@ import * as M from '../public/match.js';
 
 import { PROFILES } from '../public/profiles.js';
 
-const basics = (o = {}) => ({ age: 24, maxRent: 6000, areas: ['Any area'], moveIn: 'flexible', smokes: false, pets: false, kitchen: null, ...o });
+const basics = (o = {}) => ({ minRent: 0, maxRent: 6000, areas: ['Any area'], moveIn: 'flexible', ...o });
 const habits = (o = {}) => ({ bedtime: 24, quiet: 1, guests: 1, dishes: 1, shabbat: null, ...o });
 const person = (o = {}) => ({
   id: 'x', name: 'Test', area: 'Florentin', rent: 3000, moveIn: '2027-02', smokes: false, smokingOk: true, pets: false, petsOk: true, kitchen: 'happy',
@@ -24,7 +24,8 @@ test('profiles: about 12, valid fields, ages 21-28, choices and thresholds in ra
     assert.ok(['need', 'happy', 'not'].includes(p.kitchen));
     for (const t of M.TOPICS) assert.ok(p.oz[t] >= 1 && p.oz[t] <= 9, p.name + ' ' + t);
     for (const k of ['morning', 'evening', 'night', 'kitchen', 'guests', 'weekend']) assert.ok(p.day[k].length > 10);
-    assert.ok([0, 1, 2].includes(p.choice));
+    assert.ok([0, 1, 2].includes(p.playOut) && p.playOutWhy.length > 5);
+    if (p.pets) assert.ok(['cat', 'dog'].includes(p.pet), p.name);
   }
   assert.ok(new Set(PROFILES.map((p) => p.gender)).size >= 2);
 });
@@ -48,7 +49,8 @@ test('filters: rent, area, move-in, smoking, pets, kosher', () => {
   assert.equal(M.filterProfiles(basics({ areas: ['Jaffa'] }), [p]).length, 0);
   assert.equal(M.filterProfiles(basics({ areas: ['Jaffa', 'Florentin'] }), [p]).length, 1);
   assert.equal(M.filterProfiles(basics({ moveIn: '2027-03' }), [p]).length, 1);
-  assert.equal(M.filterProfiles(basics({ moveIn: '2027-04' }), [p]).length, 0);
+  assert.equal(M.filterProfiles(basics({ moveIn: '2027-04' }), [p]).length, 1);
+  assert.equal(M.filterProfiles(basics({ moveIn: '2027-05' }), [p]).length, 0);
   assert.equal(M.filterProfiles(basics({ smokes: true }), [person({ smokingOk: false })]).length, 0);
   assert.equal(M.filterProfiles(basics({ pets: true }), [person({ petsOk: false })]).length, 0);
   assert.equal(M.filterProfiles(basics({ kitchen: 'need' }), [person({ kitchen: 'not' })]).length, 0);
@@ -67,63 +69,87 @@ test('suggestLoosen names the filter that frees the most people', () => {
 });
 
 // ---------- Ryan matching ----------
-test('ryan: identical habits = 100%', () => {
-  const m = M.ryanMatch(basics({ kitchen: 'happy' }), habits({ shabbat: 1 }), person());
-  assert.equal(m.pct, 100);
-  assert.match(m.talk, /Nothing big/);
-  assert.equal(m.asks.length, 3);
+test('ryan: line-up works from budget, area and move-in alone', () => {
+  const r = M.rankRyan(basics(), null, [], PROFILES);
+  assert.equal(r.matches.length, PROFILES.length); // flexible, any area, high budget: everyone
+  for (const m of r.matches) {
+    assert.match(m.matchOn, /^Match: /);
+    assert.match(m.talk, /^Talk about: /);
+    assert.equal(m.asks.length, 3);
+  }
+  // budget band and move-in distance change the %
+  const p = person({ rent: 2800, moveIn: '2027-03' });
+  assert.equal(M.ryanMatch(basics({ minRent: 3000, maxRent: 3500, moveIn: '2027-03' }), null, p).pct, 90);
+  assert.equal(M.ryanMatch(basics({ moveIn: '2027-01' }), null, p).pct, 75);
+  assert.equal(M.ryanMatch(basics(), null, p).pct, 100);
+});
+
+test('ryan: before fine-tuning, talk about what stands out about the person', () => {
+  const cat = person({ pets: true, pet: 'cat' });
+  assert.equal(M.ryanMatch(basics(), null, cat).talk, 'Talk about: the cat');
+  const party = person({ ryan: { bedtime: 25, quiet: 2, guests: 2, dishes: 1, shabbat: 2 } });
+  assert.equal(M.ryanMatch(basics(), null, party).talk, 'Talk about: guests');
+});
+
+test('ryan: fine-tuning re-ranks and explanations come from the comparison', () => {
+  const p = person({ name: 'Noa', ryan: { bedtime: 26, quiet: 1, guests: 2, dishes: 1, shabbat: 2 } });
+  const m = M.ryanMatch(basics(), { bedtime: 23, quiet: 1, guests: 0 }, p);
+  assert.equal(m.matchOn, 'Match: a mix of quiet and social, budget');
+  assert.equal(m.talk, 'Talk about: bedtime');
+  assert.equal(m.asks[0], 'What time does the flat get quiet on weeknights?');
+  assert.ok(m.pct < 100);
+  const early = person({ id: 'a', ryan: { bedtime: 23, quiet: 0, guests: 0, dishes: 0, shabbat: 2 } });
+  const late = person({ id: 'b', ryan: { bedtime: 26, quiet: 2, guests: 2, dishes: 2, shabbat: 2 } });
+  assert.deepEqual(M.rankRyan(basics(), null, [], [late, early]).matches.map((x) => x.profile.id), ['a', 'b']);
+  assert.deepEqual(M.rankRyan(basics(), { bedtime: 26, quiet: 2, guests: 2 }, [], [early, late]).matches.map((x) => x.profile.id), ['b', 'a']);
 });
 
 test('ryan: skipping kosher or Shabbat never lowers a match', () => {
+  const h = { bedtime: 24, quiet: 1, guests: 1, dishes: 1 };
   for (const p of PROFILES) {
-    const skipped = M.ryanMatch(basics(), habits(), p).pct;
+    const skipped = M.ryanMatch(basics(), { ...h, shabbat: null, kitchen: null }, p).pct;
     for (const k of ['need', 'happy', 'not']) {
       if (!M.kosherCompatible(k, p.kitchen)) continue;
       for (const sh of [0, 1, 2]) {
-        assert.ok(skipped >= M.ryanMatch(basics({ kitchen: k }), habits({ shabbat: sh }), p).pct, p.name);
+        assert.ok(skipped >= M.ryanMatch(M.withFineTune(basics(), { ...h, kitchen: k }), { ...h, shabbat: sh, kitchen: k }, p).pct, p.name);
       }
     }
   }
 });
 
-test('ryan: explanations come from the real comparison', () => {
-  const p = person({ name: 'Noa', ryan: { bedtime: 26, quiet: 1, guests: 1, dishes: 1, shabbat: 2 } });
-  const m = M.ryanMatch(basics(), habits({ bedtime: 23 }), p);
-  assert.equal(m.talk, 'Bedtime: you 23:00, Noa 02:00 or later.');
-  assert.equal(M.diffText({ key: 'kitchen', mine: 'happy', theirs: 'not' }, 'Maya'), 'Kitchen: you are happy to keep kosher, Maya prefers not kosher.');
-  assert.equal(M.diffText({ key: 'dishes', mine: 0, theirs: 2 }, 'Maya'), 'Dishes: you do them right away, Maya when they pile up.');
-  assert.match(m.matchOn, /^You both want home to be a mix\./);
-  assert.equal(m.asks[0], 'What time does the flat get quiet on weeknights?');
-  assert.ok(m.pct < 100 && m.pct > 70);
+test('ryan: fine-tune filters (smoking, pets, kosher) and deal-breakers', () => {
+  assert.equal(M.rankRyan(basics(), { smokes: true }, [], [person({ smokingOk: false })]).matches.length, 0);
+  assert.equal(M.rankRyan(basics(), { pets: true }, [], [person({ petsOk: false })]).matches.length, 0);
+  assert.equal(M.rankRyan(basics(), { kitchen: 'need' }, [], [person({ kitchen: 'not' })]).matches.length, 0);
+  const ps = [person({ id: 'a', pets: true }), person({ id: 'b', smokes: true })];
+  const r = M.rankRyan(basics(), {}, ['pets', 'smoking'], ps);
+  assert.equal(r.matches.length, 0);
+  assert.ok(['db:pets', 'db:smoking'].includes(r.loosen.key));
+  assert.match(r.message, /Untick/);
+  assert.equal(M.rankRyan(basics(), { dishes: 0 }, ['cleaning'], [person({ ryan: { ...person().ryan, dishes: 2 } })]).matches.length, 0);
+  // unanswered questions make their deal-breakers no-ops
+  assert.equal(M.rankRyan(basics(), {}, ['shabbat', 'cleaning'], [person()]).matches.length, 1);
 });
 
-test('ryan: ranking is deterministic, best first, ties by id', () => {
-  const a = M.rankRyan(basics(), habits(), [], PROFILES);
-  const b = M.rankRyan(basics(), habits(), [], [...PROFILES].reverse());
+test('ryan: ranking is deterministic, best first', () => {
+  const h = { bedtime: 24, quiet: 1, guests: 1, dishes: 1 };
+  const a = M.rankRyan(basics({ moveIn: '2027-02' }), h, [], PROFILES);
+  const b = M.rankRyan(basics({ moveIn: '2027-02' }), h, [], [...PROFILES].reverse());
   assert.deepEqual(a.matches.map((m) => m.profile.id), b.matches.map((m) => m.profile.id));
   for (let i = 1; i < a.matches.length; i++) assert.ok(a.matches[i - 1].pct >= a.matches[i].pct);
 });
 
-test('ryan: deal-breakers filter, and empty result says what to loosen', () => {
-  const ps = [person({ id: 'a', pets: true }), person({ id: 'b', smokes: true })];
-  const r = M.rankRyan(basics(), habits(), ['pets', 'smoking'], ps);
-  assert.equal(r.matches.length, 0);
-  assert.ok(['db:pets', 'db:smoking'].includes(r.loosen.key));
-  assert.match(r.message, /Untick/);
-  const c = M.rankRyan(basics(), habits({ dishes: 0 }), ['cleaning'], [person({ ryan: { ...person().ryan, dishes: 2 } })]);
-  assert.equal(c.matches.length, 0);
-  // skipped Shabbat makes the Shabbat deal-breaker a no-op
-  assert.equal(M.rankRyan(basics(), habits({ shabbat: null }), ['shabbat'], [person()]).matches.length, 1);
-});
-
-test('ryan: day differences are marked', () => {
+test('ryan: day differences are marked only for answered questions', () => {
   const p = person({ name: 'Noa', smokes: true, ryan: { bedtime: 25, quiet: 2, guests: 1, dishes: 1, shabbat: 1 } });
-  const d = M.dayDifferences(basics(), habits(), p);
+  const none = M.dayDifferences(basics(), null, p);
+  assert.equal(Object.values(none).flat().length, 0);
+  const d = M.dayDifferences(basics(), { bedtime: 24, quiet: 1, smokes: false }, p);
   assert.equal(d.night.length, 1);
   assert.equal(d.evening.length, 1);
   assert.equal(d.morning.length, 1);
   assert.equal(d.kitchen.length, 0);
-  assert.equal(d.weekend.length, 0); // Shabbat skipped: nothing marked
+  assert.equal(d.weekend.length, 0);
+  assert.equal(M.diffText({ key: 'kitchen', mine: 'happy', theirs: 'not' }, 'Maya'), 'Kitchen: you are happy to keep kosher, Maya prefers not kosher.');
 });
 
 // ---------- threshold search ----------
