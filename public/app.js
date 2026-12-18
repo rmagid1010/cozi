@@ -4,7 +4,7 @@
 // queued and retried, and never blocks the tester.
 
 import * as M from './match.js';
-import { SCENES, sceneHTML, sceneCaption } from './scenes.js';
+import { SCENES, sceneHTML, sceneCaption, sceneImagePath } from './scenes.js';
 import { PROFILES } from './profiles.js';
 import { SURVEYS } from './surveys.js';
 import { VERSION } from './version.js';
@@ -156,7 +156,8 @@ function render(scroll = true) {
   persist();
   app.innerHTML = headerHTML(key) + `<main class="screen" tabindex="-1"><div class="screen-inner">${SCREENS[key]()}</div></main>` + footerHTML();
   applyCSS();
-  if (key === 'swipe') bindSwipe();
+  if (key === 'swipe') { bindSwipe(); preloadNext(); }
+  if (key === 'intro') preloadFirst();
   if (scroll) {
     window.scrollTo(0, 0);
     const h = app.querySelector('h1');
@@ -658,6 +659,23 @@ app.addEventListener('change', (e) => {
   if (e.target.name !== 'pick') return;
   for (const el of app.querySelectorAll('.pick-name')) el.textContent = e.target.dataset.name;
 });
+
+// Fetch the two pictures that could come next (one per answer), so the next
+// card appears at once on slow connections.
+const preloaded = new Set();
+function preload(q) {
+  const src = q && sceneImagePath(q.topic, q.level);
+  if (src && !preloaded.has(src)) { preloaded.add(src); new Image().src = src; }
+}
+function preloadFirst() { preload(M.planNext(plan())); }
+function preloadNext() {
+  if (!S.plan) return;
+  for (const bothers of [true, false]) {
+    const copy = JSON.parse(JSON.stringify(S.plan));
+    M.planAnswer(copy, bothers);
+    preload(M.planNext(copy));
+  }
+}
 
 // ---------- swipe gesture: the card follows the finger ----------
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;

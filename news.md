@@ -40,6 +40,7 @@ Each survey shows at one point in the journey and saves its id and version with 
 
 ### New: swappable scene images
 
+- The swipe test now uses 32 illustrated scenes made with Gemini (`public/scenes/*.webp`, 1600×1200) in place of the line drawings. The next possible pictures load in the background so cards appear at once.
 - `public/scenes/config.js` switches each topic from the built-in drawings to image files (`<topic>-<level>.webp`).
 - `docs/scene-images.md`: specs, a shared style block and a prompt for each of the 32 images, for Gemini.
 

@@ -8,10 +8,10 @@
 // Switch one topic at a time once all 8 of its images are here.
 // Prompts and specs for every image: docs/scene-images.md
 export const SCENE_FILES = {
-  cleanliness: null,
-  guests: null,
-  noise: null,
-  space: null
+  cleanliness: 'webp',
+  guests: 'webp',
+  noise: 'webp',
+  space: 'webp'
 };
 
 // Bump this when you replace images, so browsers fetch the new files.
