@@ -5,6 +5,7 @@ import * as M from './match.js';
 import { SCENES, sceneSVG, sceneCaption } from './scenes.js';
 import { PROFILES } from './profiles.js';
 import { toCSV, firstIdeaFor } from './csv.js';
+import { VERSION } from './version.js';
 
 const KEY = 'cozi-test-v2';
 const app = document.getElementById('app');
@@ -72,14 +73,14 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { if (S) { tick(); persist(); } });
 
 // ---------- saving: answers are kept on this device, one batch per finished step ----------
-const COLS = ['saved_at', 'session_id', 'invite_code', 'first_idea', 'idea', 'step', 'field', 'value'];
+const COLS = ['saved_at', 'app_version', 'session_id', 'invite_code', 'first_idea', 'idea', 'step', 'field', 'value'];
 
 function save(idea, step, obj) {
   const saved_at = new Date().toISOString();
   for (const [field, v] of Object.entries(obj)) {
     if (v === undefined) continue;
     const value = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    S.records.push({ saved_at, session_id: S.sid, invite_code: S.code, first_idea: S.firstSeen, idea, step, field, value });
+    S.records.push({ saved_at, app_version: VERSION, session_id: S.sid, invite_code: S.code, first_idea: S.firstSeen, idea, step, field, value });
   }
   persist();
 }
@@ -105,7 +106,7 @@ function screenKey() {
 // Reset is available on every screen. It asks first, on its own screen,
 // and offers to download the current tester's answers before deleting them.
 let confirmingReset = false;
-const RESET_BUTTON = '<footer class="reset"><button type="button" data-act="reset">Reset for a new tester</button></footer>';
+const RESET_BUTTON = `<footer class="reset"><button type="button" data-act="reset">Reset for a new tester</button><p>Version ${VERSION}</p></footer>`;
 
 function resetHTML() {
   const has = S.records.length > 0;

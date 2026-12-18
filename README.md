@@ -9,6 +9,16 @@ One small website with two prototypes that test one question:
 
 All profiles are fictional and built into the app. There is no server code, no database and no secrets: the whole site is static files.
 
+## Versions
+
+The current version is in `public/version.js` and `package.json`, and shows at the bottom of every screen. Changes are listed in [news.md](news.md).
+
+To release a new version:
+
+1. Change the version in `public/version.js` and `package.json`.
+2. Add a `## x.y.z (date)` section at the top of `news.md`.
+3. Run `npm test` (it checks all three agree), commit, tag it `vx.y.z` and push the tag.
+
 ## Edit profiles
 
 Edit `public/profiles.js`, then push. Each person has:
