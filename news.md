@@ -31,12 +31,12 @@ Each survey shows at one point in the journey and saves its id and version with 
 
 ### New: saving to Cloudflare D1
 
-- The Worker (`src/worker.js`) saves answers in a D1 database called `cozi`, table `answers` (one row per answer). `wrangler deploy` creates the database on the first deploy, or connects to it if it already exists.
+- The Worker (`src/worker.js`) saves answers in a D1 database called `cozi`, table `answers` (one row per answer). The database id is in `wrangler.jsonc`.
 - Saves are queued on the device and retried. A failed save never blocks the tester. The footer shows "Saving…" or "Saved", and the reset screen warns if anything is not saved yet.
 - `/api/export` (CSV) and `/api/summary` (funnel, SEQ, picture before and after, meet %, CSAT, UMUX-Lite and its SUS equivalent, NPS, consistency) need the `EXPORT_SECRET` Cloudflare secret. `?version=0.2.0` filters by version.
 - Optional `INVITE_CODES` secret: if set, only those codes can take the test.
 - Still no names, contact details, IP addresses or third-party analytics.
-- Preview links for branches (Cloudflare `wrangler preview`) work, but have no database, so they save nothing. Answers stay queued on the device. See `previews` in `wrangler.jsonc`.
+- Preview links for branches (Cloudflare `wrangler preview`) save into the same database. Use `?code=TEST` there and delete those rows before real testing.
 
 ### New: swappable scene images
 

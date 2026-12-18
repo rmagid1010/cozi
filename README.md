@@ -30,7 +30,7 @@ survey's `version`.
 The site is one Cloudflare Worker that serves the static files in `public/`
 and runs `src/worker.js` for `/api/*`.
 
-1. **Deploy.** Connect the repo in the Cloudflare dashboard (Workers & Pages, Create, Import a repository) or run `npx wrangler deploy`. On the first deploy, Wrangler creates a D1 database called `cozi` and binds it as `DB`. If a database with that name already exists, it connects to that one. The Worker creates its `answers` table by itself on the first request.
+1. **Deploy.** Connect the repo in the Cloudflare dashboard (Workers & Pages, Create, Import a repository) or run `npx wrangler deploy`. The Worker is bound to the D1 database `cozi` (its id is in `wrangler.jsonc`) as `DB`. The Worker creates its `answers` table by itself on the first save. If you ever move to a new database, put its id in both places in `wrangler.jsonc`.
 2. **Add the secrets** in the dashboard (your Worker, Settings, Variables and Secrets, type *Secret*) or on the command line:
    - `EXPORT_SECRET`: a long random password for downloading results. Required for `/api/export` and `/api/summary`.
    - `INVITE_CODES` (optional): comma-separated codes, for example `TLV1,TLV2`. If set, only links with one of these codes work. If not set, any code works and codes only tag the answers.
@@ -47,7 +47,7 @@ Secrets never go in the repo or in the app's code.
 
 ### Preview links for branches
 
-Cloudflare builds every branch and pull request as a preview link (shown on the PR's Cloudflare check). Previews do not share the live site's database or secrets: they show the whole app, but answers are not saved (the footer stays on "Saving…"). To save from previews too, create a separate D1 database such as `cozi-preview` and add its id under `previews` in `wrangler.jsonc`, so test answers never mix with real ones.
+Cloudflare builds every branch and pull request as a preview link (shown on the PR's Cloudflare check). Previews save into the same `cozi` database as the live site (see `previews` in `wrangler.jsonc`), so open them with `?code=TEST` and delete those rows before real testing: `DELETE FROM answers WHERE invite_code = 'TEST';`. Previews have their own secrets, so `/api/summary` and `/api/export` only work on the live site unless you also add `EXPORT_SECRET` to previews.
 
 ## Get the results
 
