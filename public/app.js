@@ -478,8 +478,7 @@ SCREENS.done = () => {
 <h1>Thank you!</h1>
 <p class="lead">Your answers help us build Cozi. Here\u2019s the home profile you made.</p>
 </section>
-<div class="card"><h2>Your home profile</h2>${rows}</div>
-<p class="muted">Please hand the device back to the person running the test.</p>`;
+<div class="card"><h2>Your home profile</h2>${rows}</div>`;
 };
 
 function resetHTML() {
