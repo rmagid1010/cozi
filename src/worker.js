@@ -152,6 +152,11 @@ async function readRows(env, version) {
   return results;
 }
 
+// Preview links (Cloudflare Workers Builds on non-main branches) only get the
+// bindings listed under "previews" in wrangler.jsonc. Without a database there,
+// saves answer 503: the app keeps them queued and the tester carries on.
+const NO_DB = () => json({ ok: false, error: 'no database bound' }, 503);
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -172,6 +177,7 @@ export default {
       }
       const err = validBatch(b, codes);
       if (err) return json({ ok: false, error: err }, 400);
+      if (!env.DB) return NO_DB();
       await ensureSchema(env.DB);
       const stmt = env.DB.prepare(
         'INSERT OR IGNORE INTO answers (app_version, batch_id, seq, session_id, invite_code, step, field, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
@@ -187,6 +193,7 @@ export default {
 
     if ((url.pathname === '/api/export' || url.pathname === '/api/summary') && request.method === 'GET') {
       if (!authorized(request, url, env)) return json({ ok: false }, 401);
+      if (!env.DB) return NO_DB();
       const rows = await readRows(env, url.searchParams.get('version'));
       if (url.pathname === '/api/summary') return json(summarize(rows));
       return new Response(toCSV(COLS, rows), {

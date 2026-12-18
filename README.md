@@ -45,6 +45,10 @@ and runs `src/worker.js` for `/api/*`.
 
 Secrets never go in the repo or in the app's code.
 
+### Preview links for branches
+
+Cloudflare builds every branch and pull request as a preview link (shown on the PR's Cloudflare check). Previews do not share the live site's database or secrets: they show the whole app, but answers are not saved (the footer stays on "Saving…"). To save from previews too, create a separate D1 database such as `cozi-preview` and add its id under `previews` in `wrangler.jsonc`, so test answers never mix with real ones.
+
 ## Get the results
 
 Send the export secret as a Bearer token (or as `?key=` in the browser):

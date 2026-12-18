@@ -17,6 +17,12 @@
       "database_name": "cozi"
     }
   ],
+  // Preview links for branches and pull requests (`wrangler preview`).
+  // Previews do not inherit the bindings above, so they have no database
+  // and save nothing. To save from previews, create a separate D1 database
+  // (e.g. "cozi-preview") and add it here with its id:
+  //   "previews": { "d1_databases": [{ "binding": "DB", "database_id": "<id>" }] }
+  "previews": {},
   // Secrets (set in Cloudflare, never in this file): EXPORT_SECRET, and
   // optionally INVITE_CODES. See README.
   "observability": { "enabled": false }

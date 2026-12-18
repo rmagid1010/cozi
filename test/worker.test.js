@@ -71,3 +71,14 @@ test('summarize: no rows gives empty scores, not errors', () => {
   assert.equal(s.nps, null);
   assert.equal(s.completion_rate_pct, null);
 });
+
+test('without a database (preview links), saves answer 503 and invites still work', async () => {
+  const { default: worker } = await import('../src/worker.js');
+  const env = { EXPORT_SECRET: 'k', ASSETS: { fetch: () => new Response('asset') } };
+  const save = await worker.fetch(new Request('https://x/api/save', { method: 'POST', body: JSON.stringify(batch()) }), env);
+  assert.equal(save.status, 503);
+  const invite = await worker.fetch(new Request('https://x/api/invite?code=ANY'), env);
+  assert.equal(invite.status, 200);
+  const summary = await worker.fetch(new Request('https://x/api/summary', { headers: { authorization: 'Bearer k' } }), env);
+  assert.equal(summary.status, 503);
+});

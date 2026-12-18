@@ -36,6 +36,7 @@ Each survey shows at one point in the journey and saves its id and version with 
 - `/api/export` (CSV) and `/api/summary` (funnel, SEQ, picture before and after, meet %, CSAT, UMUX-Lite and its SUS equivalent, NPS, consistency) need the `EXPORT_SECRET` Cloudflare secret. `?version=0.2.0` filters by version.
 - Optional `INVITE_CODES` secret: if set, only those codes can take the test.
 - Still no names, contact details, IP addresses or third-party analytics.
+- Preview links for branches (Cloudflare `wrangler preview`) work, but have no database, so they save nothing. Answers stay queued on the device. See `previews` in `wrangler.jsonc`.
 
 ### New: swappable scene images
 
