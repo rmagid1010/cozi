@@ -1,41 +1,116 @@
 # Cozi: minimum value prototype
 
-One small website with two prototypes that test one question:
-
 > How might we help young adults looking for roommates in Tel Aviv see how a potential roommate really lives day to day, before they move in?
 
-- **Ryan's idea**: three basics (budget, area, move-in), then a line-up of everyone who fits. Pick someone, read a day in their life, fine-tune the ranking if you want, then play out a situation together.
-- **Oz's idea**: swipe through home scenes to find what bothers you, then match on those thresholds.
+This prototype tests **Oz's idea**: swipe through everyday home scenes to find
+what bothers you, then match with people whose limits are close to yours. It
+has research surveys built in, and saves answers to a Cloudflare D1 database.
 
-All profiles are fictional and built into the app. There is no server code, no database and no secrets: the whole site is static files.
+All profiles are fictional and built into the app. Ryan's idea was tested in
+v0.1.0 and is in the git history (`git checkout v0.1.0`).
 
-## Versions
+## The tester's journey
 
-The current version is in `public/version.js` and `package.json`, and shows at the bottom of every screen. Changes are listed in [news.md](news.md).
+| Phase | Screen | What we measure |
+|---|---|---|
+| 1 Basics | Welcome and consent, then budget, area and move-in | device type |
+| 2 Scenes | How it works, swipe up to 17 scenes, then **SEQ** | every swipe, thresholds, consistency of a repeated scene, ease (1-7) |
+| 3 Your match | Matches, **picture before** (1-5) about the picked person | match list, which match was picked and its rank |
+|  | Compare, then **picture after** (1-5) and what they learned | change in "can picture living with them" |
+|  | Pretend chat, then **meet?** and **CSAT** | would meet (yes, maybe, no), satisfaction (1-5) |
+| 4 Feedback | **UMUX-Lite** and **NPS** with a reason, then open questions | usefulness and ease, recommend score |
+|  | Thank you and the tester's own home profile | total time |
 
-To release a new version:
+Time on every step is saved too. The questions and their wording are in
+`public/surveys.js`. If you change the wording of a question, bump that
+survey's `version`.
 
-1. Change the version in `public/version.js` and `package.json`.
-2. Add a `## x.y.z (date)` section at the top of `news.md`.
-3. Run `npm test` (it checks all three agree), commit, tag it `vx.y.z` and push the tag.
+## Set up on Cloudflare (free plan)
+
+The site is one Cloudflare Worker that serves the static files in `public/`
+and runs `src/worker.js` for `/api/*`.
+
+1. **Deploy.** Connect the repo in the Cloudflare dashboard (Workers & Pages, Create, Import a repository) or run `npx wrangler deploy`. On the first deploy, Wrangler creates a D1 database called `cozi` and binds it as `DB`. If a database with that name already exists, it connects to that one. The Worker creates its `answers` table by itself on the first request.
+2. **Add the secrets** in the dashboard (your Worker, Settings, Variables and Secrets, type *Secret*) or on the command line:
+   - `EXPORT_SECRET`: a long random password for downloading results. Required for `/api/export` and `/api/summary`.
+   - `INVITE_CODES` (optional): comma-separated codes, for example `TLV1,TLV2`. If set, only links with one of these codes work. If not set, any code works and codes only tag the answers.
+
+   ```bash
+   npx wrangler secret put EXPORT_SECRET
+   ```
+   ```bash
+   npx wrangler secret put INVITE_CODES
+   ```
+3. **Send testers a link** like `https://<your-worker>.workers.dev/?code=TLV1`.
+
+Secrets never go in the repo or in the app's code.
+
+## Get the results
+
+Send the export secret as a Bearer token (or as `?key=` in the browser):
+
+```bash
+curl -H "Authorization: Bearer $EXPORT_SECRET" "https://<your-worker>.workers.dev/api/summary?version=0.2.0"
+```
+```bash
+curl -H "Authorization: Bearer $EXPORT_SECRET" -o cozi-results.csv "https://<your-worker>.workers.dev/api/export?version=0.2.0"
+```
+
+- `/api/summary`: the funnel (how many testers reached each step), completion rate, median minutes, SEQ mean, picture before, after and change, % who would meet, CSAT, UMUX-Lite (0-100) and its SUS equivalent, NPS, and swipe consistency. With 5-15 testers, read these as signals, not statistics.
+- `/api/export`: a CSV with one row per answer (`created_at, app_version, session_id, invite_code, step, field, value`). Pivot on `field` in a spreadsheet to get one row per tester.
+
+You can also query the data in the dashboard (Storage & Databases, D1, `cozi`, Console), for example `SELECT step, field, value FROM answers WHERE session_id = '…'`.
+
+**What is stored:** a random session id per tester, the invite code, the app version, answers and timings. No names, contact details or IP addresses, and no third-party analytics.
+
+## Run it locally
+
+```bash
+npm install
+```
+```bash
+printf 'EXPORT_SECRET=local-test-secret\n' > .dev.vars
+```
+```bash
+npm run dev
+```
+
+Open http://localhost:8787/?code=LOCAL. A local D1 database is kept in `.wrangler/`. `npm test` runs the unit tests.
+
+## Swap the scene pictures
+
+The swipe test uses built-in line drawings. To use AI-generated images
+instead, follow [docs/scene-images.md](docs/scene-images.md). It has the specs,
+file names and a prompt for each of the 32 pictures. Then switch the topic in
+`public/scenes/config.js`.
 
 ## Edit profiles
 
-Edit `public/profiles.js`, then push. Each person has:
+`public/profiles.js`. Each person has `area` (one of `AREAS` in `match.js`),
+`rent` (₪ a month), `moveIn` (`YYYY-MM`, matched within two months of the
+tester's month) and `oz`: the first scene level (1-8) that bothers them on each
+topic, or 9 for never. Move-in months are fixed dates, so update them if
+testing runs past spring 2027.
 
-- `area` (one of the areas in `match.js`), `rent` (₪ for the room), `moveIn` (`YYYY-MM`, matched within two months of the tester's month).
-- `smokes`, `smokingOk` (OK living with a smoker), `pets`, `pet` (`cat` or `dog`), `petsOk`, `kitchen` (`need`, `happy`, `not`).
-- `ryan`: stated habits. `bedtime` 22-26 (22 = 22:00 or earlier, 24 = 00:00, 26 = 02:00 or later); `quiet`, `guests`, `dishes`, `shabbat` on 0-2 (see the comment at the top of the file).
-- `oz`: the first scene level (1-8) that bothers them per topic, or 9 for never.
-- `day`: short text for Morning, Evening, Night, Kitchen, Guests, Weekend. Write behaviour ("Washes dishes the next morning"), not labels ("Messy").
-- `playOut` (0 ask for quiet, 1 join for a bit, 2 wear headphones; the text is in `app.js` as `PLAY_OUT`) and `playOutWhy`.
+## Versions
 
-Keep `oz` thresholds and `day` text in line with `ryan` habits; `npm test` checks the main ones. Move-in months are fixed dates, so update them if the test runs past spring 2027.
+The version is in `public/version.js` and `package.json`, and shows in the
+footer of every screen. Every saved answer carries it. Changes are listed in
+[news.md](news.md). To release: change both files, add a `## x.y.z (date)`
+section to `news.md`, run `npm test` (it checks they agree), then merge and tag
+`vx.y.z`.
 
-## Edit scenes
+## Files
 
-`public/scenes.js`. Captions are at the top (`SCENES`). Each topic has one draw function (`kitchen`, `livingGuests`, `noise`, `livingSpace`) where items appear with `if (level >= N)`. Keep the room the same and make each level add something clearly visible.
+- `public/app.js`: screens, swipe gesture, surveys and the save queue.
+- `public/match.js`: filters, threshold search and match %.
+- `public/surveys.js`: survey questions and score formulas.
+- `public/scenes.js`, `public/scenes/config.js`: the scene drawings and the image switch.
+- `public/styles.css`: the design system (colours, type, spacing and components).
+- `src/worker.js`: `/api/invite`, `/api/save`, `/api/export`, `/api/summary`.
+- `schema.sql`: a copy of the table, for reference.
 
 ## Not built, on purpose
 
-Accounts, real profiles, real chat, photos, notifications, payments, maps, admin dashboard, offline mode, apps, the one-month check-in, a server or database.
+Accounts, real profiles, real chat, photos of real people, notifications,
+payments, maps, an admin dashboard, apps and the one-month check-in.

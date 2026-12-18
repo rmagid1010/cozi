@@ -1,9 +1,23 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Static site only: no Worker code, no database, no secrets.
   "name": "cozi",
+  "main": "src/worker.js",
   "compatibility_date": "2025-11-01",
   "assets": {
-    "directory": "./public"
-  }
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // No database_id on purpose: on deploy, Wrangler connects to the D1
+      // database named "cozi", or creates it if it doesn't exist yet.
+      // The Worker creates its table itself (see schema.sql).
+      "database_name": "cozi"
+    }
+  ],
+  // Secrets (set in Cloudflare, never in this file): EXPORT_SECRET, and
+  // optionally INVITE_CODES. See README.
+  "observability": { "enabled": false }
 }
