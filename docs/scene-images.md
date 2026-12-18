@@ -58,7 +58,8 @@ mess, people or noise changing. In Gemini:
    *"Keep everything in this image exactly the same: same room, camera angle, light, colours and style. Only change this: …"* and then the "change from the last level" text in the tables below.
 3. Go one level at a time (1 → 2 → 3 …), never jumping ahead.
 4. Lay all 8 side by side before exporting. Check that each one is clearly a bit more than the last and that no two look the same.
-5. For the guests and noise topics, a small wall clock in the picture may show the time (hands only, no digits needed). The caption gives the exact time.
+5. Gemini may add a small "Gemini Notebook" badge in the bottom-right corner. Crop it off before exporting: cut the bottom 100 px of a 1600 × 1200 image, trim 66 px from each side to keep 4:3, and scale back to 1600 × 1200.
+6. For the guests and noise topics, a small wall clock in the picture may show the time (hands only, no digits needed). The caption gives the exact time.
 
 ---
 

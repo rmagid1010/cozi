@@ -15,4 +15,4 @@ export const SCENE_FILES = {
 };
 
 // Bump this when you replace images, so browsers fetch the new files.
-export const SCENE_IMAGE_VERSION = 1;
+export const SCENE_IMAGE_VERSION = 2;
