@@ -1,21 +1,26 @@
-// Cozi test: two prototypes on one site. Plain JS, no framework.
-// State lives in localStorage so a reload or idea switch never loses progress.
-// No server and no database: answers stay on this device until downloaded as CSV.
+// Cozi 0.2: Oz's idea with in-app research surveys.
+// Plain JS, no framework. Matching runs on the device. Answers are saved to
+// the Worker (D1) in one small batch per finished step; a failed save is
+// queued and retried, and never blocks the tester.
+
 import * as M from './match.js';
-import { SCENES, sceneSVG, sceneCaption } from './scenes.js';
+import { SCENES, sceneHTML, sceneCaption, sceneImagePath } from './scenes.js';
 import { PROFILES } from './profiles.js';
-import { toCSV, firstIdeaFor } from './csv.js';
+import { SURVEYS } from './surveys.js';
 import { VERSION } from './version.js';
 
-const KEY = 'cozi-test-v2';
+const KEY = 'cozi-v3';
 const app = document.getElementById('app');
-const IDEA_NAME = { ryan: 'Ryan’s idea', oz: 'Oz’s idea' };
-const OTHER = { ryan: 'oz', oz: 'ryan' };
+let S = null;
+let confirmingReset = false;
 
-// "Play it out" in Ryan's idea. Profiles store their answer as playOut 0, 1 or 2.
-const PLAY_SCENE = 'Tuesday, 23:00. Your flatmate\u2019s friends are still over, and it\u2019s getting loud.';
-const PLAY_OUT = ['Ask for quiet', 'Join for a bit', 'Wear headphones'];
-
+// The journey, chunked into four phases so progress feels short and clear.
+const PHASES = ['Basics', 'Scenes', 'Your match', 'Feedback'];
+const STEP_PHASE = {
+  welcome: null, basics: 0, intro: 1, swipe: 1, seq: 1,
+  matches: 2, compare: 2, picture_after: 2, chat: 2, meet: 2,
+  end: 3, open: 3, done: null
+};
 const TOPIC_CHAT = {
   cleanliness: 'dishes and mess in the kitchen',
   guests: 'friends over on weeknights',
@@ -23,35 +28,40 @@ const TOPIC_CHAT = {
   space: 'stuff left in the living room'
 };
 
-let S = null; // state
-
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const rent = (n) => '₪' + Number(n).toLocaleString('en-US');
+const rent = (n) => '\u20aa' + Number(n).toLocaleString('en-US');
 const byId = (id) => PROFILES.find((p) => p.id === id);
+const fill = (text, name) => text.replace(/\{name\}/g, esc(name || ''));
+const initials = (name) => name.slice(0, 1).toUpperCase();
 
 function uid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 function persist() {
+  if (!S) return;
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private mode: keep going in memory */ }
 }
 function loadState() {
   try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; }
 }
-
-function freshState(code, first) {
+function freshState(code) {
   return {
-    v: 2, sid: uid(), code, idea: first, assigned: first, firstSeen: null,
-    consent: false, basics: null, editBasics: false,
-    timer: null, times: {},
-    ryan: { step: 'lineup', viewed: [] },
-    oz: { step: 'swipe' },
-    final: null,
-    records: []
+    v: 3, sid: uid(), code, step: 'welcome', basics: null, editBasics: false,
+    plan: null, thresholds: null, top: null, startedAt: Date.now(),
+    timer: null, times: {}, pending: []
   };
 }
+
+// ---------- icons (inline, decorative) ----------
+const ICON = {
+  home: '<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#B5452B"/><path d="M16 31 32 18l16 13v15a2 2 0 0 1-2 2H18a2 2 0 0 1-2-2z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/><path d="M27 48V37h10v11" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>',
+  x: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
+};
 
 // ---------- timing (per step, paused while the page is hidden) ----------
 function tick() {
@@ -61,66 +71,80 @@ function tick() {
     t.start = Date.now();
   }
 }
-function stepMs(key) {
-  tick();
-  return Math.round(S.times[key] || 0);
-}
+const stepMs = (key) => { tick(); return Math.round(S.times[key] || 0); };
 document.addEventListener('visibilitychange', () => {
   if (!S || !S.timer) return;
-  if (document.hidden) { tick(); S.timer.start = null; persist(); }
+  if (document.hidden) { tick(); S.timer.start = null; persist(); flush(); }
   else S.timer.start = Date.now();
 });
 window.addEventListener('pagehide', () => { if (S) { tick(); persist(); } });
+window.addEventListener('online', () => flush());
 
-// ---------- saving: answers are kept on this device, one batch per finished step ----------
-const COLS = ['saved_at', 'app_version', 'session_id', 'invite_code', 'first_idea', 'idea', 'step', 'field', 'value'];
-
-function save(idea, step, obj) {
-  const saved_at = new Date().toISOString();
-  for (const [field, v] of Object.entries(obj)) {
-    if (v === undefined) continue;
-    const value = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    S.records.push({ saved_at, app_version: VERSION, session_id: S.sid, invite_code: S.code, first_idea: S.firstSeen, idea, step, field, value });
-  }
+// ---------- saving to the Worker ----------
+function save(step, obj) {
+  const fields = Object.entries(obj)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => [k, v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)]);
+  S.pending.push({ batch: uid(), session: S.sid, code: S.code, version: VERSION, step, fields });
   persist();
+  flush();
+}
+let flushing = false;
+async function flush() {
+  if (flushing || !S || !S.pending.length) return;
+  flushing = true;
+  try {
+    while (S && S.pending.length) {
+      const r = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(S.pending[0]),
+        keepalive: true
+      });
+      if (r.ok || r.status === 400) { S.pending.shift(); persist(); } // 400 can never succeed: drop it
+      else break;
+    }
+  } catch (e) { /* offline or server down: retried on the next save */ }
+  flushing = false;
+  updateSaveState();
+}
+function updateSaveState() {
+  const el = document.querySelector('.save-state');
+  if (!el || !S) return;
+  const n = S.pending.length;
+  el.classList.toggle('pending', n > 0);
+  el.lastChild.textContent = n ? ' Saving\u2026' : ' Saved';
 }
 
-function downloadCSV() {
-  const blob = new Blob([toCSV(COLS, S.records)], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `cozi-${S.code}-${S.sid.slice(0, 8)}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-}
-
-// ---------- screen routing ----------
+// ---------- rendering ----------
 function screenKey() {
-  if (!S.consent) return 'shared:start';
-  if (!S.basics || S.editBasics) return 'shared:basics';
-  return S.idea + ':' + S[S.idea].step;
+  if (S.editBasics) return 'basics';
+  return S.step;
 }
 
-// Reset is available on every screen. It asks first, on its own screen,
-// and offers to download the current tester's answers before deleting them.
-let confirmingReset = false;
-const RESET_BUTTON = `<footer class="reset"><button type="button" data-act="reset">Reset for a new tester</button><p>Version ${VERSION}</p></footer>`;
+function headerHTML(step) {
+  const phase = STEP_PHASE[step];
+  const brand = `<div class="brand">${ICON.home}<span>Cozi</span></div>`;
+  if (phase == null) return `<header class="top">${brand}</header>`;
+  let p = '50%';
+  if (step === 'swipe' && S.plan) p = Math.round((S.plan.answers.length / M.MAX_ANSWERS) * 100) + '%';
+  const seg = PHASES.map((_, i) => `<span class="${i < phase ? 'done' : i === phase ? 'now' : ''}"${i === phase ? ` data-css="--p:${p}"` : ''}></span>`).join('');
+  return `<header class="top">${brand}<span class="phase-label">Step ${phase + 1} of ${PHASES.length} \u00b7 ${PHASES[phase]}</span></header>
+<div class="steps" role="progressbar" aria-label="Progress" aria-valuemin="1" aria-valuemax="${PHASES.length}" aria-valuenow="${phase + 1}">${seg}</div>`;
+}
 
-function resetHTML() {
-  const has = S.records.length > 0;
-  return `
-<h1>Reset for a new tester?</h1>
-<p>This deletes this tester\u2019s answers from this device and starts the test again from the beginning.</p>
-${has ? '<p>If you need their answers, download them first.</p><button class="secondary" type="button" data-act="download">Download answers (CSV)</button>' : '<p>Nothing has been answered yet.</p>'}
-<button class="main" type="button" data-act="resetNow">Reset now</button>
-<button class="secondary" type="button" data-act="resetCancel">Cancel</button>`;
+function footerHTML() {
+  const n = S.pending.length;
+  return `<footer class="foot">
+<span class="save-state${n ? ' pending' : ''}"><i></i> ${n ? 'Saving\u2026' : 'Saved'}</span>
+<span>Prototype v${VERSION}</span>
+<button type="button" class="btn btn-text" data-act="reset">Reset for a new tester</button>
+</footer>`;
 }
 
 function render(scroll = true) {
   if (confirmingReset) {
-    app.innerHTML = resetHTML();
+    app.innerHTML = headerHTML('done') + `<main class="screen"><div class="screen-inner">${resetHTML()}</div></main>`;
     window.scrollTo(0, 0);
     return;
   }
@@ -130,55 +154,77 @@ function render(scroll = true) {
     S.timer = { key, start: document.hidden ? null : Date.now() };
   }
   persist();
-  const [idea, step] = key.split(':');
-  const body = SCREENS[idea === 'shared' ? step : idea + '_' + step]();
-  app.innerHTML = (S.consent ? toggleHTML() : '') + body + RESET_BUTTON;
-  bindSwipe();
+  app.innerHTML = headerHTML(key) + `<main class="screen" tabindex="-1"><div class="screen-inner">${SCREENS[key]()}</div></main>` + footerHTML();
+  applyCSS();
+  if (key === 'swipe') { bindSwipe(); preloadNext(); }
+  if (key === 'intro') preloadFirst();
   if (scroll) {
     window.scrollTo(0, 0);
     const h = app.querySelector('h1');
     if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
   }
 }
-
-function go(idea, step) {
-  S[idea].step = step;
+// The CSP blocks style="" attributes, so dynamic values (chart positions,
+// progress) are written as data-css and applied through the CSSOM.
+function applyCSS() {
+  for (const el of app.querySelectorAll('[data-css]')) {
+    for (const part of el.dataset.css.split(';')) {
+      const i = part.indexOf(':');
+      if (i > 0) el.style.setProperty(part.slice(0, i).trim(), part.slice(i + 1).trim());
+    }
+  }
+}
+function go(step) {
+  S.step = step;
   render();
 }
 
-function toggleHTML() {
-  const b = (idea) => {
-    const cur = S.idea === idea;
-    const done = S[idea].done ? ' (done)' : '';
-    return `<button type="button" data-act="idea" data-idea="${idea}"${cur ? ' aria-current="page"' : ''}>${IDEA_NAME[idea]}${done}</button>`;
-  };
-  return `<nav class="toggle" aria-label="Choose idea">${b('ryan')}${b('oz')}</nav>`;
+// ---------- form building blocks ----------
+function opt(type, name, value, label, checked, extra = '') {
+  return `<label class="opt"><input type="${type}" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}${extra}><span class="opt-body"><span class="tick">${ICON.check}</span><span>${label}</span></span></label>`;
 }
 
-// ---------- form helpers ----------
-function radios(name, legend, opts, value) {
-  return `<fieldset><legend>${legend}</legend>${opts
-    .map(([v, label]) => `<label class="opt"><input type="radio" name="${name}" value="${esc(v)}"${String(value) === String(v) ? ' checked' : ''}> ${label}</label>`)
-    .join('')}</fieldset>`;
+function questionHTML(q, name, value) {
+  const legend = fill(q.text, name);
+  if (q.type === 'scale') {
+    const n = q.max - q.min + 1;
+    const cells = [];
+    for (let v = q.min; v <= q.max; v++) {
+      cells.push(`<label class="opt"><input type="radio" name="${q.id}" value="${v}"${String(value) === String(v) ? ' checked' : ''}><span class="opt-body">${v}</span></label>`);
+    }
+    return `<fieldset><legend>${legend}</legend><div class="scale n${n}" data-css="--n:${n}">${cells.join('')}</div><div class="scale-ends" aria-hidden="true"><span>${q.min} \u00b7 ${q.low}</span><span>${q.max} \u00b7 ${q.high}</span></div></fieldset>`;
+  }
+  if (q.type === 'choice') {
+    return `<fieldset><legend>${legend}</legend>${q.options.map(([v, l]) => opt('radio', q.id, v, l, value === v)).join('')}</fieldset>`;
+  }
+  return `<div class="field"><label class="field-label" for="q-${q.id}">${legend} <span class="muted small">(optional)</span></label><textarea id="q-${q.id}" name="${q.id}" maxlength="2000"></textarea></div>`;
 }
-function checks(name, legend, opts, values = []) {
-  return `<fieldset><legend>${legend}</legend>${opts
-    .map(([v, label]) => `<label class="opt"><input type="checkbox" name="${name}" value="${esc(v)}"${values.includes(v) ? ' checked' : ''}> ${label}</label>`)
-    .join('')}</fieldset>`;
+
+function surveyHTML(id, name) {
+  return SURVEYS[id].questions.map((q) => questionHTML(q, name)).join('');
 }
-function rating(name, legend) {
-  const opts = [1, 2, 3, 4, 5].map((n) => `<label class="opt"><input type="radio" name="${name}" value="${n}"> ${n}</label>`).join('');
-  return `<fieldset><legend>${legend}</legend><div class="rating">${opts}</div><div class="rating-ends"><span>1 Not at all</span><span>5 Very well</span></div></fieldset>`;
+
+function readSurvey(id, fd) {
+  const survey = SURVEYS[id];
+  const values = { survey_version: `${id}:${survey.version}` };
+  const missing = [];
+  for (const q of survey.questions) {
+    const v = fd.get(q.id);
+    if (q.type === 'text') values[q.id] = (v ? String(v) : '').trim().slice(0, 2000);
+    else if (v == null || v === '') { if (q.required) missing.push(q); }
+    else values[q.id] = q.type === 'scale' ? Number(v) : String(v);
+  }
+  return { values, missing };
 }
-function form(id, inner, button) {
-  return `<form data-form="${id}" novalidate>${inner}<p class="error" role="alert"></p><button class="main" type="submit">${button}</button></form>`;
+
+function form(id, inner, button, extra = '') {
+  return `<form data-form="${id}" novalidate>${inner}<div class="actions${extra ? ' stack' : ''}"><p class="error" role="alert"></p><button class="btn btn-primary" type="submit">${button} ${ICON.arrow}</button>${extra}</div></form>`;
 }
 function fail(formEl, msg) {
-  formEl.querySelector('.error').textContent = msg;
+  const el = formEl.querySelector('.error');
+  el.textContent = msg;
 }
 const val = (fd, k) => { const v = fd.get(k); return v == null || v === '' ? null : String(v); };
-
-const MEET_OPTS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
 
 function moveInOptions() {
   const out = [];
@@ -196,305 +242,269 @@ function moveInOptions() {
 // ---------- screens ----------
 const SCREENS = {};
 
-SCREENS.start = () => `
-<h1>Cozi: a short test</h1>
-<p>This is a test of two early ideas for finding a flatmate in Tel Aviv. It takes about 10 minutes.</p>
-<p><strong>All profiles are fictional.</strong> Nothing you do here is sent to anyone. We never ask your name.</p>
-${form('start', `
-<label class="opt"><input type="checkbox" name="eligible" value="yes"> I am 21–28 and looking, or will look, for a shared home in Tel Aviv.</label>
-<label class="opt"><input type="checkbox" name="agree" value="yes"> I agree to my anonymous answers being saved, including kosher and Shabbat answers if I give them.</label>`, 'Start')}`;
+SCREENS.welcome = () => `
+<section class="hero">
+<p class="eyebrow">Find a flatmate in Tel Aviv</p>
+<h1>See how someone really lives, before you move in.</h1>
+<p class="lead">Swipe through everyday home moments. Cozi learns what bothers you, then matches you with people who feel the same.</p>
+</section>
+<ol class="steps-list">
+<li><span><strong>Three quick basics</strong><span class="muted">Budget, area and move-in date.</span></span></li>
+<li><span><strong>Swipe up to 17 scenes</strong><span class="muted">No right answers. Go with your gut.</span></span></li>
+<li><span><strong>Meet your best match</strong><span class="muted">Compare, chat, and tell us what you think.</span></span></li>
+</ol>
+<div class="notice">This is a research prototype. <strong>All profiles are fictional</strong> and nothing is sent to anyone. We never ask your name. About 6 minutes.</div>
+${form('welcome', `
+<fieldset><legend class="sr-only">Before you start</legend>
+${opt('checkbox', 'eligible', 'yes', 'I\u2019m 21\u201328 and looking, or will look, for a shared home in Tel Aviv.', false)}
+${opt('checkbox', 'agree', 'yes', 'I agree to my anonymous answers being saved for research.', false)}
+</fieldset>`, 'Get started')}`;
 
 SCREENS.basics = () => {
   const b = S.basics || {};
   return `
+<p class="eyebrow">Step 1</p>
 <h1>Your basics</h1>
-<p>Three answers to start. Used in both ideas.</p>
+<p class="lead">Three answers to find people who fit.</p>
 ${form('basics', `
-<label class="field" for="budget">Budget for your room, per month</label>
-<select id="budget" name="budget"><option value="">Choose\u2026</option>${M.BUDGETS
-    .map((x, i) => `<option value="${i}"${b.budget === i ? ' selected' : ''}>${x.label}</option>`)
-    .join('')}</select>
-<p></p>
-${checks('areas', 'Area (choose any)', M.AREAS.map((a) => [a, a]), b.areas || [])}
-<label class="field" for="moveIn">Move-in date</label>
-<select id="moveIn" name="moveIn"><option value="">Choose\u2026</option>${moveInOptions()
-    .map(([v, l]) => `<option value="${v}"${b.moveIn === v ? ' selected' : ''}>${l}</option>`)
-    .join('')}</select>`,
-    S.editBasics ? 'Save' : 'See my matches')}`;
+<div class="field"><label class="field-label" for="budget">Budget for your room, per month</label>
+<select id="budget" name="budget"><option value="">Choose a range</option>${M.BUDGETS
+    .map((x, i) => `<option value="${i}"${b.budget === i ? ' selected' : ''}>${x.label}</option>`).join('')}</select></div>
+<fieldset><legend>Areas</legend><p class="hint">Choose as many as you like.</p>
+<div class="chips">${M.AREAS.map((a) => opt('checkbox', 'areas', a, a, (b.areas || []).includes(a))).join('')}</div></fieldset>
+<div class="field"><label class="field-label" for="moveIn">Move-in date</label>
+<select id="moveIn" name="moveIn"><option value="">Choose a month</option>${moveInOptions()
+    .map(([v, l]) => `<option value="${v}"${b.moveIn === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`,
+    S.editBasics ? 'Save' : 'Continue')}`;
 };
 
-// ----- Ryan's idea -----
-const BEDTIMES = [[22, '22:00 or earlier'], [23, '23:00'], [24, '00:00'], [25, '01:00'], [26, '02:00 or later']];
-const DB_OPTS = [
-  ['cleaning', 'Cleaning: only people who do dishes as often as I do, or more'],
-  ['kosher', 'Kosher: only kitchens the same as mine'],
-  ['shabbat', 'Shabbat: only people who keep it at home like I do'],
-  ['smoking', 'Smoking: only people who don’t smoke at home'],
-  ['pets', 'Pets: only people without pets']
-];
+SCREENS.intro = () => `
+<p class="eyebrow">Step 2</p>
+<h1>What would bother you at home?</h1>
+<p class="lead">You\u2019ll see the same rooms get a little messier, busier or louder. For each one, just say if it\u2019s OK with you.</p>
+<div class="card flat">
+<div class="pair">
+<figure>${sceneHTML('cleanliness', 2)}<figcaption>${esc(sceneCaption('cleanliness', 2))}</figcaption></figure>
+<figure>${sceneHTML('cleanliness', 6)}<figcaption>${esc(sceneCaption('cleanliness', 6))}</figcaption></figure>
+</div></div>
+<ul class="muted">
+<li>Swipe left or tap <strong>Bothers me</strong>.</li>
+<li>Swipe right or tap <strong>Fine by me</strong>.</li>
+<li>Up to 17 scenes, about 2 minutes.</li>
+</ul>
+<div class="actions"><button class="btn btn-primary" type="button" data-act="startSwipe">Start swiping ${ICON.arrow}</button></div>`;
 
-function noMatchesHTML(res, idea) {
-  const fix = res.loosen
-    ? `<button class="main" type="button" data-act="loosen" data-idea="${idea}">Do that</button>`
-    : '';
+function plan() {
+  if (!S.plan) S.plan = M.newPlan();
+  return S.plan;
+}
+
+SCREENS.swipe = () => {
+  const q = M.planNext(plan());
+  const n = S.plan.answers.length + 1;
   return `
+<div class="swipe-meta"><span class="topic-chip">${esc(M.TOPIC_NAMES[q.topic])}</span><span class="counter" aria-live="polite">Scene ${n} of up to ${M.MAX_ANSWERS}</span></div>
+<h1 class="sr-only">Is this OK with you?</h1>
+<div class="deck">
+<div class="swipe-card enter" id="swipe-card">
+${sceneHTML(q.topic, q.level)}
+<p class="caption">${esc(sceneCaption(q.topic, q.level))}</p>
+<span class="stamp ok" aria-hidden="true">Fine</span><span class="stamp bothers" aria-hidden="true">Bothers me</span>
+</div></div>
+<p class="question" aria-hidden="true">Is this OK with you?</p>
+<div class="answer-row">
+<button type="button" class="btn bothers" data-act="swipe" data-bothers="1">${ICON.x} Bothers me</button>
+<button type="button" class="btn ok" data-act="swipe" data-bothers="0">${ICON.ok} Fine by me</button>
+</div>
+<p class="swipe-hint">${esc(SCENES[q.topic].title)}. Or swipe, or use \u2190 \u2192 keys.</p>`;
+};
+
+SCREENS.seq = () => `
+<p class="eyebrow">${esc(SURVEYS.seq.title)}</p>
+<h1>That\u2019s all the scenes.</h1>
+<p class="lead">Before we show your matches:</p>
+${form('seq', surveyHTML('seq'), 'See my matches')}`;
+
+function rank() {
+  return M.rankOz(S.basics, S.thresholds, PROFILES);
+}
+
+function noMatchesHTML(res) {
+  return `
+<p class="eyebrow">Your matches</p>
 <h1>No matches yet</h1>
-<p>${esc(res.message)}</p>
-${fix}
-<button class="${fix ? 'secondary' : 'main'}" type="button" data-act="editBasics">Change my basics</button>
-${idea === 'ryan' ? '<button class="secondary" type="button" data-act="ryanTune">Change my fine-tuning</button>' : ''}`;
-}
-
-// Oz's list
-function matchListHTML(matches, line1, line2) {
-  return `<ol class="matches">${matches
-    .slice(0, 5)
-    .map((m) => `<li><strong>${esc(m.profile.name)}</strong>, ${esc(m.profile.area)}, ${rent(m.profile.rent)} a month. <strong>${m.pct}% match</strong><br>${esc(m[line1])}<br>Talk about: ${esc(m[line2])}</li>`)
-    .join('')}</ol>`;
-}
-
-function ryanRank() {
-  return M.rankRyan(S.basics, S.ryan.habits, S.ryan.dealbreakers, PROFILES);
-}
-function ryanBasics() {
-  return M.withFineTune(S.basics, S.ryan.habits);
-}
-
-SCREENS.ryan_lineup = () => {
-  const res = ryanRank();
-  if (!res.matches.length) return noMatchesHTML(res, 'ryan');
-  const ids = res.matches.map((m) => m.profile.id);
-  const pick = ids[0]; // the best match is highlighted, as in the design
-  const rated = S.ryan.rated || {};
-  const name = esc(byId(pick).name);
-  const nameSpan = `<span class="pick-name">${name}</span>`;
-  const n = res.matches.length;
-  return `
-<h1>Your line-up</h1>
-<p>${n === 1 ? '1 person fits' : n + ' people fit'} your budget, area and move-in date. Best first. All fictional.</p>
-<p>${S.ryan.habits ? 'Ranked with your fine-tuning.' : 'You can fine-tune the ranking later.'}</p>
-${form('lineup', `
-<fieldset><legend>Choose someone</legend>${res.matches
-    .map((m) => {
-      const p = m.profile;
-      return `<label class="opt"><input type="radio" name="pick" value="${p.id}" data-name="${esc(p.name)}"${p.id === pick ? ' checked' : ''}> <span><strong>${esc(p.name)} · ${m.pct}%</strong><br>${esc(m.matchOn)}<br>${esc(m.talk)}<br>${esc(p.area)} · ${rent(p.rent)} · from ${M.formatMonth(p.moveIn)}</span></label>`;
-    })
-    .join('')}</fieldset>
-<div id="pick-rating"${rated[pick] ? ' hidden' : ''}>${rating('picture', `Before you look: how well can you picture living with ${nameSpan}?`)}</div>`, `See ${nameSpan}’s day`)}`;
-};
-
-const DAY = [['morning', 'Morning'], ['evening', 'Evening'], ['night', 'Night'], ['kitchen', 'Kitchen and cleaning'], ['guests', 'Guests'], ['weekend', 'Weekend']];
-
-function profileLine(p) {
-  return `${esc(p.name)}, ${p.age}. ${esc(p.area)}. ${rent(p.rent)} a month. Room free from ${M.formatMonth(p.moveIn)}.`;
-}
-
-SCREENS.ryan_day = () => {
-  const p = byId(S.ryan.top);
-  const diffs = M.dayDifferences(ryanBasics(), S.ryan.habits, p);
-  return `
-<h1>A day with ${esc(p.name)}</h1>
-<p>${profileLine(p)}</p>
-${DAY.map(([k, t]) => `<h2>${t}</h2><p>${esc(p.day[k])}</p>${diffs[k].map((d) => `<p class="differs">Differs from you: ${esc(d)}</p>`).join('')}`).join('')}
-<button class="main" type="button" data-act="ryanPair">Pair with ${esc(p.name)}</button>
-<button class="secondary" type="button" data-act="ryanTune">Fine-tune your ranking</button>
-<button class="secondary" type="button" data-act="ryanLineup">Back to the line-up</button>`;
-};
-
-SCREENS.ryan_tune = () => {
-  const h = S.ryan.habits || {};
-  const yn = (v) => (v == null ? '' : v ? 'yes' : 'no');
-  return `
-<h1>Fine-tune your ranking</h1>
-<p>All optional. Answer what matters to you.</p>
-${form('tune', `
-${radios('bedtime', 'Weeknight bedtime', BEDTIMES, h.bedtime)}
-${radios('quiet', 'At home you want it…', [[0, 'Quiet'], [1, 'A mix'], [2, 'Lively']], h.quiet)}
-${radios('guests', 'Friends over', [[0, 'Rarely'], [1, 'Sometimes'], [2, 'Often']], h.guests)}
-${radios('dishes', 'You do the dishes…', [[0, 'Right away'], [1, 'The same day'], [2, 'When they pile up']], h.dishes)}
-${radios('smokes', 'Do you smoke at home?', [['yes', 'Yes'], ['no', 'No']], yn(h.smokes))}
-${radios('pets', 'Will you bring a pet?', [['yes', 'Yes'], ['no', 'No']], yn(h.pets))}
-${radios('kitchen', 'Kitchen', [['need', 'I need kosher'], ['happy', 'I’m happy to keep kosher'], ['not', 'I prefer not kosher'], ['skip', 'Rather not say']], h.kitchen === undefined ? '' : h.kitchen || 'skip')}
-${radios('shabbat', 'Shabbat at home', [[0, 'Observed'], [1, 'Partly observed'], [2, 'Not observed'], ['skip', 'Rather not say']], h.shabbat === undefined ? '' : h.shabbat == null ? 'skip' : h.shabbat)}
-${checks('db', 'Deal-breakers', DB_OPTS, S.ryan.dealbreakers || [])}`, 'Update my line-up')}
-<button class="secondary" type="button" data-act="editBasics">Change budget, area or move-in</button>`;
-};
-
-SCREENS.ryan_play = () => {
-  const p = byId(S.ryan.top);
-  if (S.ryan.play != null) {
-    const same = S.ryan.play === p.playOut;
-    return `
-<h1>Play it out</h1>
-<p>${PLAY_SCENE}</p>
-<h2>You</h2><p>${PLAY_OUT[S.ryan.play]}</p>
-<h2>${esc(p.name)}</h2><p>${PLAY_OUT[p.playOut]}</p>
-<p>“${esc(p.playOutWhy)}”</p>
-<p><strong>${same ? 'Same as you.' : 'Different from you.'}</strong></p>
-<button class="main" type="button" data-act="ryanPlayDone">Next</button>`;
-  }
-  return `
-<h1>Play it out</h1>
-<p>Digital meet with ${esc(p.name)}. You both answer the same question. Answers show once you both answer.</p>
-<p>${PLAY_SCENE}</p>
-${form('play', radios('play', 'What do you do?', PLAY_OUT.map((c, i) => [i, c])), 'Answer')}`;
-};
-
-SCREENS.ryan_meet = () => {
-  const p = byId(S.ryan.top);
-  const m = M.ryanMatch(ryanBasics(), S.ryan.habits, p);
-  return `
-<h1>Would you meet ${esc(p.name)}?</h1>
-<p>Three things to ask face to face:</p>
-<ol>${m.asks.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>
-${form('ryanMeet', radios('meet', `Would you meet ${esc(p.name)}?`, MEET_OPTS), 'Next')}`;
-};
-
-// ----- Oz's idea -----
-function ozPlan() {
-  if (!S.oz.plan) S.oz.plan = M.newPlan();
-  return S.oz.plan;
-}
-
-SCREENS.oz_swipe = () => {
-  const plan = ozPlan();
-  const q = M.planNext(plan);
-  const n = plan.answers.length + 1;
-  return `
-<h1>Is this OK with you?</h1>
-<p>Picture living with a flatmate. Tap, or swipe the picture: left = bothers me, right = OK.</p>
-<progress max="${M.MAX_ANSWERS}" value="${n - 1}"></progress>
-<p>Scene ${n} of up to ${M.MAX_ANSWERS}</p>
-<h2>${SCENES[q.topic].title}</h2>
-<div id="swipe-area">${sceneSVG(q.topic, q.level)}</div>
-<p>${esc(sceneCaption(q.topic, q.level))}</p>
-<div class="swipe">
-<button type="button" data-act="swipe" data-bothers="1">Bothers me</button>
-<button type="button" data-act="swipe" data-bothers="0">OK</button>
+<p class="lead">${esc(res.message)}</p>
+<div class="actions stack">
+${res.loosen ? `<button class="btn btn-primary" type="button" data-act="loosen">Do that ${ICON.arrow}</button>` : ''}
+<button class="btn ${res.loosen ? 'btn-secondary' : 'btn-primary'}" type="button" data-act="editBasics">Change my basics</button>
 </div>`;
-};
-
-function ozRank() {
-  return M.rankOz(S.basics, S.oz.thresholds, PROFILES);
 }
 
-SCREENS.oz_matches = () => {
-  const res = ozRank();
-  if (!res.matches.length) return noMatchesHTML(res, 'oz');
-  const top = res.matches[0].profile;
+SCREENS.matches = () => {
+  const res = rank();
+  if (!res.matches.length) return noMatchesHTML(res);
+  const shown = res.matches.slice(0, 5);
+  const pick = shown[0].profile;
+  const cards = shown.map((m, i) => {
+    const p = m.profile;
+    return `<label class="opt"><input type="radio" name="pick" value="${p.id}" data-name="${esc(p.name)}"${i === 0 ? ' checked' : ''}>
+<span class="opt-body"><span class="avatar" aria-hidden="true">${initials(p.name)}</span>
+<span class="match-main"><h3>${esc(p.name)}, ${p.age}${i === 0 ? ' <span class="badge">Best match</span>' : ''}</h3>
+<p class="match-meta">${esc(p.area)} \u00b7 ${rent(p.rent)} \u00b7 from ${M.formatMonth(p.moveIn)}</p>
+<p class="match-line">${esc(m.closeOn)}</p>
+<p class="match-line"><b>Talk about:</b> ${esc(m.talk)}</p></span>
+<span class="pct"><strong>${m.pct}%</strong><span>match</span></span></span></label>`;
+  }).join('');
+  const q = SURVEYS.picture_before.questions[0];
   return `
-<h1>Your top matches</h1>
-<p>Ranked by how close the scenes that bother you are. All fictional.</p>
-${matchListHTML(res.matches, 'closeOn', 'talk')}
-${form('ozMatches', rating('picture', `Your top match is ${esc(top.name)}. How well can you picture living with ${esc(top.name)}?`), `Compare with ${esc(top.name)}`)}`;
+<p class="eyebrow">Your matches</p>
+<h1>People who react like you</h1>
+<p class="lead">Ranked by how close the scenes that bother you are. All fictional.</p>
+${form('matches', `
+<fieldset class="match-list"><legend class="sr-only">Choose someone to compare with</legend>${cards}</fieldset>
+<div class="card">${questionHTML({ ...q, text: q.text.replace('{name}', '<span class="pick-name">{name}</span>') }, pick.name)}</div>`,
+    `Compare with <span class="pick-name">${esc(pick.name)}</span>`)}`;
 };
+
+// Position on a 1..9 track (9 = never bothered).
+const pos = (t) => ((Math.min(t, 9) - 1) / 8) * 100;
 
 function sceneOrNever(topic, t, who) {
-  if (t >= M.NEVER) return `${sceneSVG(topic, 8)}<p>Nothing bothered ${who}, not even this.</p>`;
-  return `${sceneSVG(topic, t)}<p>${esc(sceneCaption(topic, t))}</p>`;
+  if (t >= M.NEVER) return `${sceneHTML(topic, 8)}<figcaption><strong>${who}</strong>Nothing bothered ${who === 'You' ? 'you' : 'them'}, even this.</figcaption>`;
+  return `${sceneHTML(topic, t)}<figcaption><strong>${who}</strong>${esc(sceneCaption(topic, t))}</figcaption>`;
 }
 
-SCREENS.oz_compare = () => {
-  const p = byId(S.oz.top);
-  const m = M.ozMatch(S.oz.thresholds, p);
+SCREENS.compare = () => {
+  const p = byId(S.top);
+  const m = M.ozMatch(S.thresholds, p);
+  const rows = m.gaps.map((g) => {
+    const same = g.mine === g.theirs;
+    const dots = same
+      ? `<span class="dot both" data-css="left:${pos(g.mine)}%" title="You and ${esc(p.name)}"></span>`
+      : `<span class="span" data-css="left:${Math.min(pos(g.mine), pos(g.theirs))}%;width:${Math.abs(pos(g.mine) - pos(g.theirs))}%"></span>
+<span class="dot you" data-css="left:${pos(g.mine)}%" title="You"></span><span class="dot them" data-css="left:${pos(g.theirs)}%" title="${esc(p.name)}"></span>`;
+    const badge = g.gap === 0 ? '<span class="badge">Same point</span>' : g.gap === 1 ? '<span class="badge">Very close</span>' : `<span class="badge warn">${g.gap} levels apart</span>`;
+    return `<div class="row"><div class="gap-head"><strong>${M.TOPIC_NAMES[g.topic]}</strong>${badge}</div>
+<div class="track" aria-label="You: ${M.thresholdLabel(g.mine)}. ${esc(p.name)}: ${M.thresholdLabel(g.theirs)}.">${dots}</div>
+<div class="track-ends" aria-hidden="true"><span>Bothered early</span><span>Rarely bothered</span></div></div>`;
+  }).join('');
+  const details = m.gaps.map((g) => `
+<div class="card"><div class="gap-head"><h2>${M.TOPIC_NAMES[g.topic]}</h2></div>
+<p class="muted small">The first scene that bothers each of you.</p>
+<div class="pair"><figure>${sceneOrNever(g.topic, g.mine, 'You')}</figure><figure>${sceneOrNever(g.topic, g.theirs, esc(p.name))}</figure></div>
+${g.gap ? `<p class="small gap-note">${esc(M.gapText(g, p.name))}</p>` : ''}</div>`).join('');
   return `
+<p class="eyebrow">Your match</p>
 <h1>You and ${esc(p.name)}</h1>
-<p>${profileLine(p)}</p>
-<p>For each topic: the first scene that bothers each of you.</p>
-${m.gaps.map((g) => `
-<h2>${M.TOPIC_NAMES[g.topic]}</h2>
-<div class="pair">
-<div><p><strong>Bothers you from here</strong></p>${sceneOrNever(g.topic, g.mine, 'you')}</div>
-<div><p><strong>Bothers ${esc(p.name)} from here</strong></p>${sceneOrNever(g.topic, g.theirs, esc(p.name))}</div>
-</div>
-<p>${g.gap === 0 ? 'Same point.' : esc(M.gapText(g, p.name))}</p>`).join('')}
-<button class="main" type="button" data-act="ozCompareDone">Chat with ${esc(p.name)}</button>`;
+<p class="lead">${esc(p.name)}, ${p.age} \u00b7 ${esc(p.area)} \u00b7 ${rent(p.rent)} a month \u00b7 free from ${M.formatMonth(p.moveIn)} \u00b7 <strong>${m.pct}% match</strong></p>
+<div class="card gap-chart">
+<div class="legend"><span><i class="you"></i>You</span><span><i class="them"></i>${esc(p.name)}</span></div>
+${rows}</div>
+<h2 class="section-title">Scene by scene</h2>
+${details}
+<div class="actions"><button class="btn btn-primary" type="button" data-act="compareDone">Continue ${ICON.arrow}</button></div>`;
+};
+
+SCREENS.picture_after = () => {
+  const p = byId(S.top);
+  return `
+<p class="eyebrow">${esc(SURVEYS.picture_after.title)}</p>
+<h1>Living with ${esc(p.name)}</h1>
+${form('picture_after', surveyHTML('picture_after', p.name), `Chat with ${esc(p.name)}`)}`;
 };
 
 function whenBothers(topic, t) {
-  return t >= M.NEVER ? 'never, even at the most' : '“' + sceneCaption(topic, t).replace(/\.$/, '') + '”';
+  return t >= M.NEVER ? 'never, honestly' : '\u201c' + sceneCaption(topic, t).replace(/\.$/, '') + '\u201d';
 }
 
-SCREENS.oz_chat = () => {
-  const p = byId(S.oz.top);
-  const m = M.ozMatch(S.oz.thresholds, p);
-  const g = m.largest;
+SCREENS.chat = () => {
+  const p = byId(S.top);
+  const g = M.ozMatch(S.thresholds, p).largest;
   const lines = [
-    [p.name, `Hi! Cozi says we could be a good fit. Want to come and see the flat in ${p.area}?`],
-    ['You', g.gap === 0 ? 'Hi! Maybe. How do you like to run the flat?' : `Hi! Maybe. How do you feel about ${TOPIC_CHAT[g.topic]}?`],
-    [p.name, g.gap === 0 ? 'Pretty easy-going. Let’s talk when we meet.' : `Honestly? It starts to bother me at about: ${whenBothers(g.topic, g.theirs)}`],
-    [p.name, 'Let’s meet and talk properly.']
+    ['them', `Hi! Cozi says we could be a good fit. Want to come and see the flat in ${p.area}?`],
+    ['you', g.gap === 0 ? 'Hi! Maybe. How do you like to run the flat?' : `Hi! Maybe. How do you feel about ${TOPIC_CHAT[g.topic]}?`],
+    ['them', g.gap === 0 ? 'Pretty easy-going. Let\u2019s talk when we meet.' : `Honestly? It starts to bother me at about: ${whenBothers(g.topic, g.theirs)}`],
+    ['them', 'Let\u2019s meet and talk properly.']
   ];
+  let last = null;
+  const chat = lines.map(([who, t]) => {
+    const name = who !== last ? `<span class="bubble-name ${who}">${who === 'you' ? 'You' : esc(p.name)}</span>` : '';
+    last = who;
+    return `${name}<div class="bubble ${who}">${esc(t)}</div>`;
+  }).join('');
   const tip = g.gap === 0
-    ? 'You and ' + p.name + ' reacted the same to every scene. Ask how you’d split chores.'
-    : `Your biggest gap is ${M.TOPIC_NAMES[g.topic].toLowerCase()}. ${p.name} is bothered ${g.theirs < g.mine ? 'sooner' : 'later'} than you (${g.gap} level${g.gap === 1 ? '' : 's'} apart). It bothers you from: ${whenBothers(g.topic, g.mine)}. Ask about it when you meet.`;
+    ? `You and ${p.name} reacted the same to every scene. Ask how you\u2019d split chores.`
+    : `Your biggest difference is ${M.TOPIC_NAMES[g.topic].toLowerCase()}: ${p.name} is bothered ${g.theirs < g.mine ? 'sooner' : 'later'} than you. Agree on it before you sign anything.`;
   return `
+<p class="eyebrow">Your match</p>
 <h1>Chat with ${esc(p.name)}</h1>
-<p><strong>Pretend chat.</strong> ${esc(p.name)} is fictional. Nothing is sent to anyone.</p>
-<div class="chat">${lines.map(([who, t]) => `<p><strong>${esc(who)}:</strong> ${esc(t)}</p>`).join('')}</div>
-<h2>Tip from Cozi</h2>
-<p>${esc(tip)}</p>
-<button class="main" type="button" data-act="ozChatDone">Set up the meeting</button>`;
+<div class="notice">Pretend chat. ${esc(p.name)} is fictional and nothing is sent.</div>
+<div class="chat" aria-label="Chat">${chat}</div>
+<div class="callout"><h3>Tip from Cozi</h3><p>${esc(tip)}</p></div>
+<div class="actions"><button class="btn btn-primary" type="button" data-act="chatDone">Set up the meeting ${ICON.arrow}</button></div>`;
 };
 
-SCREENS.oz_meet = () => {
-  const p = byId(S.oz.top);
+SCREENS.meet = () => {
+  const p = byId(S.top);
   return `
-<h1>Set up the meeting</h1>
-<p>Nothing is sent to anyone.</p>
-${form('ozMeet', radios('meet', `Would you meet ${esc(p.name)}?`, MEET_OPTS), 'Next')}`;
+<p class="eyebrow">${esc(SURVEYS.meet.title)}</p>
+<h1>Meet ${esc(p.name)}?</h1>
+<p class="lead">Nothing is sent to anyone.</p>
+${form('meet', surveyHTML('meet', p.name), 'Next')}`;
 };
 
-// ----- shared end of each idea -----
-function feedbackHTML(idea) {
-  const p = byId(S[idea].top);
-  const n = esc(p.name);
-  return `
-<h1>A few last questions</h1>
-${form('feedback', `
-${rating('picture', `How well can you picture living with ${n} now?`)}
-<label class="field" for="learned">What did you learn about how ${n} lives?</label>
-<textarea id="learned" name="learned"></textarea><p></p>
-<label class="field" for="still">What did you still want to know?</label>
-<textarea id="still" name="still"></textarea><p></p>
-<label class="field" for="unc">Was anything uncomfortable?</label>
-<textarea id="unc" name="unc"></textarea>`, 'Finish')}`;
-}
-SCREENS.ryan_feedback = () => feedbackHTML('ryan');
-SCREENS.oz_feedback = () => feedbackHTML('oz');
+SCREENS.end = () => `
+<p class="eyebrow">Step 4</p>
+<h1>${esc(SURVEYS.end.title)}</h1>
+<p class="lead">${esc(SURVEYS.end.intro)}</p>
+${form('end', surveyHTML('end'), 'Next')}`;
 
-function doneHTML(idea) {
-  const other = OTHER[idea];
-  if (!S[other].done) {
-    return `
-<h1>Thanks! You finished ${IDEA_NAME[idea]}.</h1>
-<p>Now please try ${IDEA_NAME[other]}. It shows the same kind of people in a different way.</p>
-<button class="main" type="button" data-act="idea" data-idea="${other}">Try ${IDEA_NAME[other]}</button>
-<button class="secondary small" type="button" data-act="download">Download answers so far (CSV)</button>`;
-  }
-  if (!S.final) {
-    return `
-<h1>Last question</h1>
-${form('final', `
-${radios('which', 'Which helped you more to see how someone lives?', [['ryan', IDEA_NAME.ryan + ' (a day in their life)'], ['oz', IDEA_NAME.oz + ' (swiping scenes)'], ['neither', 'Neither']])}
-<label class="field" for="why">Why?</label>
-<textarea id="why" name="why"></textarea>`, 'Send')}`;
-  }
+SCREENS.open = () => {
+  const p = byId(S.top);
   return `
-<h1>All done. Thank you!</h1>
-<p>Please hand the device back to the person running the test.</p>
-<button class="main" type="button" data-act="download">Download answers (CSV)</button>`;
+<p class="eyebrow">Last step</p>
+<h1>${esc(SURVEYS.open.title)}</h1>
+<p class="lead">${esc(SURVEYS.open.intro)}</p>
+${form('open', surveyHTML('open', p.name), 'Finish')}`;
+};
+
+// End on a positive, useful moment (peak-end rule): their own home profile.
+SCREENS.done = () => {
+  const t = S.thresholds || {};
+  const rows = M.TOPICS.map((topic) => `<div class="profile-row"><div class="thumb">${sceneHTML(topic, Math.min(t[topic] || 8, 8))}</div>
+<p><strong>${M.TOPIC_NAMES[topic]}</strong><br><span class="muted">${t[topic] >= M.NEVER ? 'Hardly anything bothers you.' : 'Bothers you from: ' + esc(sceneCaption(topic, t[topic]))}</span></p></div>`).join('');
+  return `
+<section class="hero">
+<p class="eyebrow">All done</p>
+<h1>Thank you!</h1>
+<p class="lead">Your answers help us build Cozi. Here\u2019s the home profile you made.</p>
+</section>
+<div class="card"><h2>Your home profile</h2>${rows}</div>`;
+};
+
+function resetHTML() {
+  const n = S.pending.length;
+  return `
+<h1>Reset for a new tester?</h1>
+<p class="lead">This clears this tester\u2019s progress from the device and starts again from the welcome screen.</p>
+${n ? `<div class="callout"><h3>${n === 1 ? 'One step' : n + ' steps'} of answers not saved yet</h3><p>Keep the device online and try saving first, or these answers are lost.</p></div>
+<div class="actions stack"><button class="btn btn-secondary" type="button" data-act="retrySave">Try saving now</button>` : '<p>Everything from this tester is saved.</p><div class="actions stack">'}
+<button class="btn btn-primary" type="button" data-act="resetNow">Reset now</button>
+<button class="btn btn-secondary" type="button" data-act="resetCancel">Cancel</button></div>`;
 }
-SCREENS.ryan_done = () => doneHTML('ryan');
-SCREENS.oz_done = () => doneHTML('oz');
 
 // ---------- form submits ----------
 const SUBMIT = {};
 
-SUBMIT.start = (fd, f) => {
+SUBMIT.welcome = (fd, f) => {
   if (!fd.get('eligible') || !fd.get('agree')) return fail(f, 'Please tick both boxes to take part.');
-  S.consent = true;
-  render();
+  const w = window.innerWidth;
+  save('start', {
+    eligible: 'yes', consent: 'yes',
+    device: w < 600 ? 'phone' : w < 1024 ? 'tablet' : 'desktop', screen_width: w,
+    time_ms: stepMs('welcome')
+  });
+  go('basics');
 };
 
 SUBMIT.basics = (fd, f) => {
@@ -502,225 +512,137 @@ SUBMIT.basics = (fd, f) => {
   let areas = fd.getAll('areas').map(String);
   const moveIn = val(fd, 'moveIn');
   const missing = [];
-  if (budget == null) missing.push('budget');
+  if (budget == null) missing.push('a budget');
   if (!areas.length) missing.push('at least one area');
-  if (!moveIn) missing.push('move-in date');
-  if (missing.length) return fail(f, 'Please add: ' + missing.join(', ') + '.');
+  if (!moveIn) missing.push('a move-in date');
+  if (missing.length) return fail(f, 'Please choose ' + missing.join(', ') + '.');
   if (areas.includes(M.ANY_AREA)) areas = [M.ANY_AREA];
-  const wasEditing = S.editBasics;
   const band = M.BUDGETS[Number(budget)];
+  const editing = S.editBasics;
   S.basics = { budget: Number(budget), minRent: band.min, maxRent: band.max, areas, moveIn };
   S.editBasics = false;
-  if (!S.firstSeen) S.firstSeen = S.idea;
-  const b = S.basics;
-  save('shared', wasEditing ? 'basics_edit' : 'basics', {
-    eligible: 'yes', consent: 'yes', assigned_first: S.assigned,
-    budget: band.label, min_rent: b.minRent, max_rent: b.maxRent, areas: b.areas.join('|'), move_in: b.moveIn,
-    screen_width: window.innerWidth,
-    time_start_ms: wasEditing ? undefined : stepMs('shared:start'),
-    time_ms: stepMs('shared:basics')
+  save(editing ? 'basics_edit' : 'basics', {
+    budget: band.label, max_rent: band.max, areas: areas.join('|'), move_in: moveIn,
+    time_ms: stepMs('basics')
   });
-  render();
+  if (editing) render();
+  else go('intro');
 };
 
-SUBMIT.tune = (fd) => {
-  const num = (k) => { const v = val(fd, k); return v == null || v === 'skip' ? null : Number(v); };
-  const yn = (k) => { const v = val(fd, k); return v == null ? null : v === 'yes'; };
-  const kitchen = val(fd, 'kitchen');
-  S.ryan.habits = {
-    bedtime: num('bedtime'), quiet: num('quiet'), guests: num('guests'), dishes: num('dishes'),
-    shabbat: num('shabbat'), smokes: yn('smokes'), pets: yn('pets'),
-    kitchen: kitchen == null || kitchen === 'skip' ? null : kitchen
-  };
-  S.ryan.dealbreakers = fd.getAll('db').map(String);
-  const h = S.ryan.habits;
-  const show = (v) => (v == null ? 'skipped' : typeof v === 'boolean' ? (v ? 'yes' : 'no') : v);
-  save('ryan', 'fine_tune', {
-    bedtime: show(h.bedtime), quiet: show(h.quiet), guests: show(h.guests), dishes: show(h.dishes),
-    shabbat: show(h.shabbat), smokes: show(h.smokes), pets: show(h.pets), kitchen: show(h.kitchen),
-    dealbreakers: S.ryan.dealbreakers.join('|'),
-    time_ms: stepMs('ryan:tune')
-  });
-  go('ryan', 'lineup');
+SUBMIT.seq = (fd, f) => {
+  const { values, missing } = readSurvey('seq', fd);
+  if (missing.length) return fail(f, 'Please choose a number from 1 to 7.');
+  save('seq', { ...values, time_ms: stepMs('seq') });
+  go('matches');
 };
 
-SUBMIT.lineup = (fd, f) => {
+SUBMIT.matches = (fd, f) => {
   const pick = val(fd, 'pick');
-  const picture = val(fd, 'picture');
-  if (!pick) return fail(f, 'Please choose someone.');
-  S.ryan.rated = S.ryan.rated || {};
-  const first = !S.ryan.rated[pick]; // the start rating is asked once per person, before their day
-  if (first && !picture) return fail(f, 'Please choose 1 to 5.');
-  const res = ryanRank();
+  const { values, missing } = readSurvey('picture_before', fd);
+  if (missing.length) return fail(f, 'Please choose a number from 1 to 5.');
+  const res = rank();
   const i = res.matches.findIndex((m) => m.profile.id === pick);
-  if (first) S.ryan.rated[pick] = picture;
-  S.ryan.top = pick;
-  if (!S.ryan.viewed.includes(pick)) S.ryan.viewed.push(pick);
-  save('ryan', 'lineup', {
+  S.top = pick;
+  save('matches', {
     match_count: res.matches.length,
     match_list: res.matches.map((m) => m.profile.id + ':' + m.pct).join('|'),
-    fine_tuned: S.ryan.habits ? 'yes' : 'no',
-    picked_id: pick, picked_name: byId(pick).name, picked_rank: i + 1, picked_pct: res.matches[i].pct,
-    picture_start: first ? picture : undefined,
-    picture_start_about: first ? pick : undefined,
-    time_ms: stepMs('ryan:lineup')
+    picked_id: pick, picked_rank: i + 1, picked_pct: res.matches[i].pct,
+    ...values, picture_about: pick,
+    time_ms: stepMs('matches')
   });
-  go('ryan', 'day');
+  go('compare');
 };
 
-SUBMIT.play = (fd, f) => {
-  const c = val(fd, 'play');
-  if (c == null) return fail(f, 'Please pick one.');
-  S.ryan.play = Number(c);
-  const p = byId(S.ryan.top);
-  save('ryan', 'play', {
-    play_with: p.id, play_you: PLAY_OUT[S.ryan.play], play_them: PLAY_OUT[p.playOut],
-    play_same: S.ryan.play === p.playOut ? 'yes' : 'no',
-    time_ms: stepMs('ryan:play')
-  });
-  render();
+SUBMIT.picture_after = (fd, f) => {
+  const { values, missing } = readSurvey('picture_after', fd);
+  if (missing.length) return fail(f, 'Please choose a number from 1 to 5.');
+  save('picture_after', { ...values, picture_about: S.top, time_ms: stepMs('picture_after') });
+  go('chat');
 };
 
-function saveMatches(idea, res, picture) {
-  const top = res.matches[0];
-  S[idea].top = top.profile.id;
-  S[idea].topName = top.profile.name;
-  save(idea, 'matches', {
-    match_count: res.matches.length,
-    match_list: res.matches.map((m) => m.profile.id + ':' + m.pct).join('|'),
-    top_id: top.profile.id, top_name: top.profile.name, top_pct: top.pct,
-    picture_start: picture,
-    time_ms: stepMs(idea + ':matches')
-  });
-}
-
-SUBMIT.ryanMeet = (fd, f) => {
-  const meet = val(fd, 'meet');
-  if (!meet) return fail(f, 'Please choose Yes, Maybe or No.');
-  const m = M.ryanMatch(ryanBasics(), S.ryan.habits, byId(S.ryan.top));
-  save('ryan', 'meet', { meet, meet_with: S.ryan.top, asks: m.asks.join(' | '), time_ms: stepMs('ryan:meet') });
-  go('ryan', 'feedback');
+SUBMIT.meet = (fd, f) => {
+  const { values, missing } = readSurvey('meet', fd);
+  if (missing.length) return fail(f, 'Please answer both questions.');
+  save('meet', { ...values, meet_with: S.top, time_ms: stepMs('meet') });
+  go('end');
 };
 
-SUBMIT.ozMatches = (fd, f) => {
-  const picture = val(fd, 'picture');
-  if (!picture) return fail(f, 'Please choose 1 to 5.');
-  saveMatches('oz', ozRank(), picture);
-  go('oz', 'compare');
+SUBMIT.end = (fd, f) => {
+  const { values, missing } = readSurvey('end', fd);
+  if (missing.length) return fail(f, `Please answer all ${missing.length === 1 ? 'the questions' : 'three scales'}.`);
+  save('end', { ...values, time_ms: stepMs('end') });
+  go('open');
 };
 
-SUBMIT.ozMeet = (fd, f) => {
-  const meet = val(fd, 'meet');
-  if (!meet) return fail(f, 'Please choose Yes, Maybe or No.');
-  save('oz', 'meet', { meet, time_ms: stepMs('oz:meet') });
-  go('oz', 'feedback');
+SUBMIT.open = (fd) => {
+  const { values } = readSurvey('open', fd);
+  save('open', { ...values, time_ms: stepMs('open'), total_ms: Date.now() - S.startedAt, finished: 'yes' });
+  go('done');
 };
 
-SUBMIT.feedback = (fd, f) => {
-  const picture = val(fd, 'picture');
-  if (!picture) return fail(f, 'Please choose 1 to 5.');
-  const idea = S.idea;
-  save(idea, 'feedback', {
-    picture_end: picture, picture_about: S[idea].top,
-    learned: (val(fd, 'learned') || '').slice(0, 2000),
-    still_want: (val(fd, 'still') || '').slice(0, 2000),
-    uncomfortable: (val(fd, 'unc') || '').slice(0, 2000),
-    time_ms: stepMs(idea + ':feedback')
-  });
-  S[idea].done = true;
-  go(idea, 'done');
-};
-
-SUBMIT.final = (fd, f) => {
-  const which = val(fd, 'which');
-  if (!which) return fail(f, 'Please choose one.');
-  S.final = { which, why: (val(fd, 'why') || '').slice(0, 2000) };
-  save('both', 'final', { which_helped: which, why: S.final.why, time_ms: stepMs(screenKey()) });
-  render();
-};
-
-// ---------- button actions ----------
+// ---------- actions ----------
 const ACT = {};
-
-ACT.idea = (el) => {
-  S.idea = el.dataset.idea;
-  render();
+ACT.startSwipe = () => {
+  save('intro', { time_ms: stepMs('intro') });
+  go('swipe');
 };
-
 ACT.swipe = (el) => answerSwipe(el.dataset.bothers === '1');
 
+let answering = false;
 function answerSwipe(bothers) {
-  const plan = ozPlan();
-  M.planAnswer(plan, bothers);
-  if (M.planNext(plan)) return render(false);
-  S.oz.thresholds = M.planThresholds(plan);
-  const c = M.planConsistency(plan);
+  if (answering) return;
+  answering = true;
+  const p = plan();
+  M.planAnswer(p, bothers);
+  answering = false;
+  if (M.planNext(p)) return render(false);
+  S.thresholds = M.planThresholds(p);
+  const c = M.planConsistency(p);
   const yn = (b) => (b ? 'bothers' : 'ok');
-  const fields = {
-    topic_order: plan.order.join('|'),
-    answers_count: plan.answers.length
-  };
-  plan.answers.forEach((a) => {
+  const fields = { topic_order: p.order.join('|'), answers_count: p.answers.length };
+  p.answers.forEach((a) => {
     fields['swipe_' + String(a.n).padStart(2, '0')] = `${a.topic}:${a.level}:${yn(a.bothers)}${a.repeat ? ':repeat' : ''}`;
   });
-  for (const t of M.TOPICS) fields['threshold_' + t] = S.oz.thresholds[t] >= M.NEVER ? 'never' : S.oz.thresholds[t];
+  for (const t of M.TOPICS) fields['threshold_' + t] = S.thresholds[t] >= M.NEVER ? 'never' : S.thresholds[t];
   Object.assign(fields, {
     consistency_scene: `${c.topic}:${c.level}`, consistency_first: yn(c.first), consistency_second: yn(c.second),
-    consistency_same: c.same ? 'yes' : 'no', time_ms: stepMs('oz:swipe')
+    consistency_same: c.same ? 'yes' : 'no', time_ms: stepMs('swipe')
   });
-  save('oz', 'swipe', fields);
-  go('oz', 'matches');
+  save('swipe', fields);
+  go('seq');
 }
 
-ACT.loosen = (el) => {
-  const idea = el.dataset.idea;
-  const res = idea === 'ryan' ? ryanRank() : ozRank();
-  const s = res.loosen;
+ACT.loosen = () => {
+  const s = rank().loosen;
   if (!s) return;
   if (s.key === 'area') S.basics.areas = [M.ANY_AREA];
   else if (s.key === 'rent') {
     const i = M.BUDGETS.findIndex((x) => x.max >= s.rent);
-    Object.assign(S.basics, { budget: i, minRent: Math.min(S.basics.minRent, M.BUDGETS[i].min), maxRent: M.BUDGETS[i].max });
-  }
-  else if (s.key === 'moveIn') S.basics.moveIn = 'flexible';
-  else if (s.key.startsWith('db:')) S.ryan.dealbreakers = S.ryan.dealbreakers.filter((d) => d !== s.key.slice(3));
-  save(idea, 'loosen', { filter: s.key, value: s.key === 'rent' ? s.rent : '' });
+    Object.assign(S.basics, { budget: i, minRent: M.BUDGETS[i].min, maxRent: M.BUDGETS[i].max });
+  } else S.basics.moveIn = 'flexible';
+  save('loosen', { filter: s.key, value: s.key === 'rent' ? s.rent : '' });
   render();
 };
 ACT.editBasics = () => { S.editBasics = true; render(); };
-ACT.ryanTune = () => go('ryan', 'tune');
-ACT.ryanLineup = () => go('ryan', 'lineup');
-
-ACT.ryanPair = () => {
-  const p = byId(S.ryan.top);
-  const diffs = M.dayDifferences(ryanBasics(), S.ryan.habits, p);
-  save('ryan', 'day', {
-    paired_with: p.id, days_viewed: S.ryan.viewed.join('|'),
-    differences_shown: Object.values(diffs).flat().length,
-    time_ms: stepMs('ryan:day')
-  });
-  go('ryan', 'play');
+ACT.compareDone = () => {
+  save('compare', { compared_with: S.top, time_ms: stepMs('compare') });
+  go('picture_after');
 };
-ACT.ryanPlayDone = () => go('ryan', 'meet');
-ACT.ozCompareDone = () => {
-  save('oz', 'compare', { time_ms: stepMs('oz:compare') });
-  go('oz', 'chat');
+ACT.chatDone = () => {
+  save('chat', { tip_topic: M.ozMatch(S.thresholds, byId(S.top)).largest.topic, time_ms: stepMs('chat') });
+  go('meet');
 };
-ACT.ozChatDone = () => {
-  save('oz', 'chat', { tip_topic: M.ozMatch(S.oz.thresholds, byId(S.oz.top)).largest.topic, time_ms: stepMs('oz:chat') });
-  go('oz', 'meet');
-};
-ACT.download = () => downloadCSV();
 ACT.reset = () => { tick(); confirmingReset = true; render(); };
+ACT.retrySave = async () => { await flush(); render(); };
 ACT.resetCancel = () => {
   confirmingReset = false;
   if (S.timer) S.timer.start = Date.now(); // time on the reset screen is not counted
   render();
 };
 ACT.resetNow = () => {
-  S = null; // stops the pagehide handler from saving the old state back
+  S = null; // stops pagehide from saving the old state back
   try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
-  location.reload(); // same link, so the same invite code and idea order; new session id
+  location.reload(); // same link, new session
 };
 
 app.addEventListener('submit', (e) => {
@@ -729,55 +651,111 @@ app.addEventListener('submit', (e) => {
   const fn = SUBMIT[f.dataset.form];
   if (fn) fn(new FormData(f), f);
 });
-app.addEventListener('change', (e) => {
-  if (e.target.name !== 'pick') return;
-  for (const el of app.querySelectorAll('.pick-name')) el.textContent = e.target.dataset.name;
-  const box = document.getElementById('pick-rating');
-  if (box) {
-    box.hidden = Boolean((S.ryan.rated || {})[e.target.value]);
-    for (const r of box.querySelectorAll('input')) r.checked = false;
-  }
-});
 app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el);
 });
+app.addEventListener('change', (e) => {
+  if (e.target.name !== 'pick') return;
+  for (const el of app.querySelectorAll('.pick-name')) el.textContent = e.target.dataset.name;
+});
 
-// ---------- swipe gesture on the scene ----------
+// Fetch the two pictures that could come next (one per answer), so the next
+// card appears at once on slow connections.
+const preloaded = new Set();
+function preload(q) {
+  const src = q && sceneImagePath(q.topic, q.level);
+  if (src && !preloaded.has(src)) { preloaded.add(src); new Image().src = src; }
+}
+function preloadFirst() { preload(M.planNext(plan())); }
+function preloadNext() {
+  if (!S.plan) return;
+  for (const bothers of [true, false]) {
+    const copy = JSON.parse(JSON.stringify(S.plan));
+    M.planAnswer(copy, bothers);
+    preload(M.planNext(copy));
+  }
+}
+
+// ---------- swipe gesture: the card follows the finger ----------
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function bindSwipe() {
-  const area = document.getElementById('swipe-area');
-  if (!area) return;
+  const card = document.getElementById('swipe-card');
+  if (!card) return;
+  const ok = card.querySelector('.stamp.ok');
+  const no = card.querySelector('.stamp.bothers');
   let x0 = null;
   let y0 = null;
-  area.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
-  area.addEventListener('touchend', (e) => {
-    if (x0 == null) return;
-    const dx = e.changedTouches[0].clientX - x0;
-    const dy = e.changedTouches[0].clientY - y0;
-    x0 = null;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) answerSwipe(dx < 0);
+  let dx = 0;
+  let id = null;
+  const set = (x) => {
+    card.style.transform = `translateX(${x}px) rotate(${x / 24}deg)`;
+    ok.style.opacity = Math.max(0, Math.min(1, x / 90));
+    no.style.opacity = Math.max(0, Math.min(1, -x / 90));
+  };
+  card.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; id = e.pointerId;
+    card.classList.remove('enter', 'settle');
   });
+  card.addEventListener('pointermove', (e) => {
+    if (x0 == null || e.pointerId !== id) return;
+    dx = e.clientX - x0;
+    const dy = e.clientY - y0;
+    if (!card.classList.contains('dragging')) {
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return; // let vertical scrolling win
+      card.classList.add('dragging');
+      try { card.setPointerCapture(id); } catch (err) { /* ignore */ }
+    }
+    set(dx);
+  });
+  const end = (e) => {
+    if (x0 == null || (e && e.pointerId !== id)) return;
+    const dragging = card.classList.contains('dragging');
+    card.classList.remove('dragging');
+    x0 = null;
+    if (!dragging) return;
+    if (Math.abs(dx) > 90) {
+      const bothers = dx < 0;
+      if (reduceMotion()) return answerSwipe(bothers);
+      card.classList.add('settle');
+      set((bothers ? -1 : 1) * window.innerWidth);
+      setTimeout(() => answerSwipe(bothers), 200);
+    } else {
+      card.classList.add('settle');
+      set(0);
+    }
+  };
+  card.addEventListener('pointerup', end);
+  card.addEventListener('pointercancel', end);
 }
 document.addEventListener('keydown', (e) => {
-  if (!document.getElementById('swipe-area')) return;
+  if (!S || S.step !== 'swipe' || confirmingReset || e.target.closest('input, textarea, select')) return;
   if (e.key === 'ArrowLeft') answerSwipe(true);
   if (e.key === 'ArrowRight') answerSwipe(false);
 });
 
 // ---------- start-up ----------
+function message(title, text) {
+  app.innerHTML = headerHTML('done') + `<main class="screen"><div class="screen-inner"><h1>${title}</h1><p class="lead">${text}</p></div></main>`;
+}
 
-function init() {
+async function init() {
   const q = new URLSearchParams(location.search);
   const code = (q.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32) || 'NONE';
-  const ideaParam = q.get('idea');
   const stored = loadState();
-  if (stored && stored.v === 2 && Array.isArray(stored.records) && (!q.get('code') || stored.code === code)) {
+  if (stored && stored.v === 3 && (!q.get('code') || stored.code === code)) {
     S = stored;
   } else {
-    const first = ideaParam === 'ryan' || ideaParam === 'oz' ? ideaParam : firstIdeaFor(code);
-    S = freshState(code, first);
+    try {
+      const r = await fetch('/api/invite?code=' + encodeURIComponent(code));
+      if (r.status === 404) return message('This invite link isn\u2019t valid', 'Please check the link you were sent.');
+    } catch (e) { /* can't check right now: let the tester continue */ }
+    S = freshState(code);
   }
   render();
+  flush();
 }
 
 init();

@@ -2,7 +2,47 @@
 
 Changes in each version of the Cozi prototype. Newest first.
 
-Versions follow `MAJOR.MINOR.PATCH`: bump PATCH for fixes and text changes, MINOR for changes to a flow or what is measured, MAJOR for a new round of testing with a different setup. Every answer in the CSV carries `app_version`, so results can be split by version.
+Versions follow `MAJOR.MINOR.PATCH`: bump PATCH for fixes and text changes, MINOR for changes to a flow or what is measured, MAJOR for a new round of testing with a different setup. Every saved answer carries `app_version`, so results can be split by version.
+
+## 0.2.0 (2026-12-18)
+
+We are going ahead with Oz's idea. This version is built to test whether it is valuable, and saves every answer to a Cloudflare D1 database.
+
+### Changed
+
+- **Oz's idea only.** Ryan's idea and the idea toggle are removed. They stay in the git history at v0.1.0. `&idea=` in links is ignored.
+- **New design** for phone, iPad and desktop: warm paper colours from the mockup, a 4-step progress bar (Basics, Scenes, Your match, Feedback), big tap targets, one main button per screen that stays at the bottom on phones, and a white panel on larger screens.
+- **Swipe test:** the card follows your finger, with "Fine" and "Bothers me" stamps as you drag. The two buttons look the same, so the design never nudges the answer. Arrow keys work on a keyboard.
+- **Matches:** up to 5 cards, best first, with a match %, "Close on" and "Talk about". The best one is preselected and the tester can pick any.
+- **Compare:** an overview chart first (you and them on one line per topic), then the two scenes for each topic.
+- **End screen:** the tester's own "home profile", the first scene that bothers them on each topic.
+- Profiles keep only the fields Oz's idea uses.
+
+### New: in-app research surveys (`public/surveys.js`)
+
+Each survey shows at one point in the journey and saves its id and version with every answer.
+
+- **SEQ** (1-7) right after the swipe test: how easy it was.
+- **Picture living with them** (1-5), before and after comparing, about the same person. This is the core value measure.
+- **Meet in person?** (yes, maybe, no) and **CSAT** for the match (1-5).
+- **UMUX-Lite** (two 1-7 statements) and **NPS** (0-10) with the reason, at the end.
+- Open questions: what you still wanted to know, anything uncomfortable or confusing.
+- Behaviour is also saved: every swipe, the thresholds, the repeated-scene consistency check, which match was picked and its rank, time per step and total time.
+
+### New: saving to Cloudflare D1
+
+- The Worker (`src/worker.js`) saves answers in a D1 database called `cozi`, table `answers` (one row per answer). The database id is in `wrangler.jsonc`.
+- Saves are queued on the device and retried. A failed save never blocks the tester. The footer shows "Saving…" or "Saved", and the reset screen warns if anything is not saved yet.
+- `/api/export` (CSV) and `/api/summary` (funnel, SEQ, picture before and after, meet %, CSAT, UMUX-Lite and its SUS equivalent, NPS, consistency) need the `EXPORT_SECRET` Cloudflare secret. `?version=0.2.0` filters by version.
+- Optional `INVITE_CODES` secret: if set, only those codes can take the test.
+- Still no names, contact details, IP addresses or third-party analytics.
+- Preview links for branches (Cloudflare `wrangler preview`) save into the same database. Use `?code=TEST` there and delete those rows before real testing.
+
+### New: swappable scene images
+
+- The swipe test now uses 32 illustrated scenes made with Gemini (`public/scenes/*.webp`, 1600×1200) in place of the line drawings, with the Gemini watermark cropped off. The next possible pictures load in the background so cards appear at once.
+- `public/scenes/config.js` switches each topic from the built-in drawings to image files (`<topic>-<level>.webp`).
+- `docs/scene-images.md`: specs, a shared style block and a prompt for each of the 32 images, for Gemini.
 
 ## 0.1.0 (2026-12-18)
 

@@ -1,5 +1,7 @@
 // Oz's idea: four scenes, 8 levels each, drawn as inline SVG line drawings.
 // Same room at every level; one thing increases. Edit captions here.
+// To use image files instead of these drawings, see scenes/config.js.
+import { SCENE_FILES, SCENE_IMAGE_VERSION } from './scenes/config.js';
 
 export const SCENES = {
   cleanliness: {
@@ -294,4 +296,21 @@ const DRAW = { cleanliness: kitchen, guests: livingGuests, noise, space: livingS
 export function sceneSVG(topic, level) {
   if (level > 8) level = 8;
   return wrap(DRAW[topic](level), sceneAlt(topic, level));
+}
+
+// The picture for one scene: an image file if that topic is switched to files
+// in scenes/config.js, otherwise the built-in drawing. Both fill a 4:3 frame.
+export function sceneImagePath(topic, level) {
+  const ext = SCENE_FILES[topic];
+  return ext ? `scenes/${topic}-${Math.min(level, 8)}.${ext}?v=${SCENE_IMAGE_VERSION}` : null;
+}
+
+export function sceneHTML(topic, level) {
+  const lv = Math.min(level, 8);
+  const src = sceneImagePath(topic, lv);
+  const alt = sceneAlt(topic, lv).replace(/"/g, '&quot;');
+  const inner = src
+    ? `<img class="scene" src="${src}" alt="${alt}" width="1600" height="1200" decoding="async" draggable="false">`
+    : sceneSVG(topic, lv);
+  return `<div class="scene-frame">${inner}</div>`;
 }

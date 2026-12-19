@@ -1,9 +1,31 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Static site only: no Worker code, no database, no secrets.
   "name": "cozi",
+  "main": "src/worker.js",
   "compatibility_date": "2025-11-01",
   "assets": {
-    "directory": "./public"
-  }
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // The D1 database "cozi". The Worker creates its table itself (see schema.sql).
+      "database_name": "cozi",
+      "database_id": "242c4172-cef8-44fe-b8a2-cbe0051caa53"
+    }
+  ],
+  // Preview links for branches and pull requests (`wrangler preview`).
+  // Previews do not inherit the bindings above, so the database is listed
+  // again here. Previews save into the same "cozi" database as the live site:
+  // test with ?code=TEST and delete those rows before real testing.
+  "previews": {
+    "d1_databases": [
+      { "binding": "DB", "database_id": "242c4172-cef8-44fe-b8a2-cbe0051caa53" }
+    ]
+  },
+  // Secrets (set in Cloudflare, never in this file): EXPORT_SECRET, and
+  // optionally INVITE_CODES. See README.
+  "observability": { "enabled": false }
 }
