@@ -74,11 +74,21 @@ test('summarize: no rows gives empty scores, not errors', () => {
 
 test('without a database (preview links), saves answer 503 and invites still work', async () => {
   const { default: worker } = await import('../src/worker.js');
-  const env = { EXPORT_SECRET: 'k', ASSETS: { fetch: () => new Response('asset') } };
+  const env = { SAVES: 'open', EXPORT_SECRET: 'k', ASSETS: { fetch: () => new Response('asset') } };
   const save = await worker.fetch(new Request('https://x/api/save', { method: 'POST', body: JSON.stringify(batch()) }), env);
   assert.equal(save.status, 503);
   const invite = await worker.fetch(new Request('https://x/api/invite?code=ANY'), env);
   assert.equal(invite.status, 200);
   const summary = await worker.fetch(new Request('https://x/api/summary', { headers: { authorization: 'Bearer k' } }), env);
   assert.equal(summary.status, 503);
+});
+
+test('saving is closed unless SAVES is "open": answers 200 and never touches the database', async () => {
+  const { default: worker } = await import('../src/worker.js');
+  const DB = new Proxy({}, { get() { throw new Error('database was used'); } });
+  for (const SAVES of [undefined, '', 'closed']) {
+    const res = await worker.fetch(new Request('https://x/api/save', { method: 'POST', body: JSON.stringify(batch()) }), { SAVES, DB });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, saved: false });
+  }
 });

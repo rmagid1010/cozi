@@ -167,6 +167,10 @@ export default {
     }
 
     if (url.pathname === '/api/save' && request.method === 'POST') {
+      // Testing is over: saving is closed unless the variable SAVES is set to
+      // "open" in Cloudflare. A closed save still answers 200, so testers'
+      // devices drop their queued answers instead of retrying for ever.
+      if (env.SAVES !== 'open') return json({ ok: true, saved: false });
       let b;
       try {
         const raw = await request.text();

@@ -4,7 +4,12 @@
 
 This prototype tests **Oz's idea**: swipe through everyday home scenes to find
 what bothers you, then match with people whose limits are close to yours. It
-has research surveys built in, and saves answers to a Cloudflare D1 database.
+has research surveys built in, and saved answers to a Cloudflare D1 database.
+
+**Testing is finished: since 0.2.1 the site saves nothing.** `/api/save`
+answers "OK" without writing. The results already saved stay in the
+database. To save again, add the variable `SAVES` = `open` to the Worker
+(Cloudflare dashboard, your Worker, Settings, Variables and Secrets).
 
 All profiles are fictional and built into the app. Ryan's idea was tested in
 v0.1.0 and is in the git history (`git checkout v0.1.0`).
@@ -73,7 +78,7 @@ You can also query the data in the dashboard (Storage & Databases, D1, `cozi`, C
 npm install
 ```
 ```bash
-printf 'EXPORT_SECRET=local-test-secret\n' > .dev.vars
+printf 'EXPORT_SECRET=local-test-secret\nSAVES=open\n' > .dev.vars
 ```
 ```bash
 npm run dev

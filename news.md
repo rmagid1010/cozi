@@ -4,6 +4,15 @@ Changes in each version of the Cozi prototype. Newest first.
 
 Versions follow `MAJOR.MINOR.PATCH`: bump PATCH for fixes and text changes, MINOR for changes to a flow or what is measured, MAJOR for a new round of testing with a different setup. Every saved answer carries `app_version`, so results can be split by version.
 
+## 0.2.1 (2026-12-24)
+
+Testing is finished, so the site no longer saves answers.
+
+### Changed
+
+- **Saving is closed.** `/api/save` answers "OK" without writing to the database, on the live site and on preview links. Testers' devices then drop any answers still waiting to be sent, instead of retrying. Nothing already in the database is changed or deleted, and `/api/export` and `/api/summary` still work.
+- To save again, add the variable `SAVES` with the value `open` to the Worker in Cloudflare (Settings > Variables and Secrets).
+
 ## 0.2.0 (2026-12-18)
 
 We are going ahead with Oz's idea. This version is built to test whether it is valuable, and saves every answer to a Cloudflare D1 database.
